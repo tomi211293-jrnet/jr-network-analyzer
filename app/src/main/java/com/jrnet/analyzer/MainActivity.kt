@@ -13,6 +13,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.*
@@ -139,6 +144,68 @@ private suspend fun runNetworkDiagnostics(context: Context, onStage: (String) ->
 }
 
 
+
+private data class LanHost(val ip: String, val label: String, val openPorts: String)
+private data class LanScanResult(val subnet: String, val scanned: Int, val hosts: List<LanHost>, val note: String)
+
+private fun ipv4ToLong(address: Inet4Address): Long =
+    address.address.fold(0L) { value, byte -> (value shl 8) or (byte.toLong() and 0xffL) }
+
+private fun longToIpv4(value: Long): String =
+    listOf(24, 16, 8, 0).joinToString(".") { shift -> ((value shr shift) and 0xffL).toString() }
+
+private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) -> Unit): LanScanResult = withContext(Dispatchers.IO) {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val network = cm.activeNetwork ?: throw IllegalStateException("Tidak ada jaringan aktif")
+    val props = cm.getLinkProperties(network) ?: throw IllegalStateException("Informasi jaringan tidak tersedia")
+    val link = props.linkAddresses.firstOrNull { it.address is Inet4Address }
+        ?: throw IllegalStateException("IPv4 tidak ditemukan. Hubungkan HP ke Wi-Fi terlebih dahulu.")
+    val local = link.address as Inet4Address
+    val prefix = link.prefixLength
+    if (prefix !in 16..30) throw IllegalStateException("Prefix jaringan /$prefix tidak didukung")
+    val ipValue = ipv4ToLong(local)
+    val mask = (0xffffffffL shl (32 - prefix)) and 0xffffffffL
+    val networkAddress = ipValue and mask
+    val broadcast = networkAddress or (mask xor 0xffffffffL)
+    val totalHosts = (broadcast - networkAddress - 1).coerceAtLeast(0L)
+    val maxHosts = 512L
+    val first = if (totalHosts > maxHosts) (ipValue - 256).coerceAtLeast(networkAddress + 1) else networkAddress + 1
+    val last = if (totalHosts > maxHosts) (first + maxHosts - 1).coerceAtMost(broadcast - 1) else broadcast - 1
+    val addresses = (first..last).filter { it != ipValue }
+    val gateway = props.routes.firstOrNull { it.isDefaultRoute }?.gateway?.hostAddress
+    val found = java.util.Collections.synchronizedList(mutableListOf<LanHost>())
+    val completed = java.util.concurrent.atomic.AtomicInteger(0)
+    val semaphore = Semaphore(24)
+    onProgress(0, addresses.size, "INITIALIZING LAN SCAN")
+    coroutineScope {
+        addresses.map { value ->
+            async {
+                semaphore.withPermit {
+                    val ip = longToIpv4(value)
+                    val open = mutableListOf<Int>()
+                    var responsive = false
+                    try { responsive = InetAddress.getByName(ip).isReachable(280) } catch (_: Exception) { }
+                    if (!responsive) {
+                        for (port in listOf(80, 443, 22, 8080, 8291, 8728)) {
+                            try {
+                                Socket().use { socket -> socket.connect(InetSocketAddress(ip, port), 160); open.add(port); responsive = true }
+                            } catch (_: Exception) { }
+                        }
+                    }
+                    if (responsive) found.add(LanHost(ip, if (ip == gateway) "GATEWAY / ROUTER" else "ACTIVE HOST",
+                        if (open.isEmpty()) "Port terbuka: tidak diketahui" else "Port terbuka: " + open.joinToString(", ")))
+                    val done = completed.incrementAndGet()
+                    onProgress(done, addresses.size, "SCANNING $ip")
+                }
+            }
+        }.awaitAll()
+    }
+    val hosts = found.distinctBy { it.ip }.sortedBy { ipv4ToLong(InetAddress.getByName(it.ip) as Inet4Address) }
+    LanScanResult(longToIpv4(networkAddress) + "/" + prefix, addresses.size, hosts,
+        if (totalHosts > maxHosts) "Jaringan lebih besar dari /23; pemindaian dibatasi hingga 512 alamat di sekitar HP." else
+            "Pemindaian memakai Android reachability dan koneksi TCP ke port umum. Perangkat yang memblokir kedua metode bisa tidak terdeteksi.")
+}
+
 private data class SpeedTestResult(val downloadMbps: Double, val uploadMbps: Double, val downloadBytes: Long, val uploadBytes: Long, val durationSeconds: Double)
 
 private suspend fun runSpeedTest(onUpdate: (String, Float, Double) -> Unit): SpeedTestResult = withContext(Dispatchers.IO) {
@@ -221,6 +288,10 @@ private fun AnalyzerScreen() {
     var liveSpeed by remember { mutableStateOf(0.0) }
     var speedResult by remember { mutableStateOf<SpeedTestResult?>(null) }
     var tab by remember { mutableIntStateOf(0) }
+    var lanScanning by remember { mutableStateOf(false) }
+    var lanProgress by remember { mutableFloatStateOf(0f) }
+    var lanStage by remember { mutableStateOf("READY // MENUNGGU PEMINDAIAN") }
+    var lanResult by remember { mutableStateOf<LanScanResult?>(null) }
 
     LaunchedEffect(scanning) {
         if (scanning) {
@@ -262,6 +333,25 @@ private fun AnalyzerScreen() {
         }
     }
 
+
+    LaunchedEffect(lanScanning) {
+        if (lanScanning) {
+            lanResult = null
+            lanProgress = 0f
+            try {
+                lanResult = runLanScan(context) { done, total, current ->
+                    lanProgress = if (total > 0) done.toFloat() / total else 0f
+                    lanStage = current
+                }
+                lanProgress = 1f
+                lanStage = "SCAN COMPLETE // " + (lanResult?.hosts?.size ?: 0) + " HOST DITEMUKAN"
+            } catch (e: Exception) {
+                lanStage = "SCAN FAILED // " + (e.message ?: e.javaClass.simpleName)
+            }
+            lanScanning = false
+        }
+    }
+
     MaterialTheme(colorScheme = darkColorScheme(background = night, surface = card, primary = cyan, secondary = green)) {
         Scaffold(containerColor = night, bottomBar = {
             NavigationBar(containerColor = Color(0xFF08111E)) {
@@ -281,10 +371,11 @@ private fun AnalyzerScreen() {
                         report?.let { live -> item { ResultsPreview(live) } }
                         item { SpeedTestPanel(speedTesting, speedProgress, speedStage, liveSpeed, speedResult) { if (!speedTesting) speedTesting = true } }
                         item { DiagnosisPanel(report, speedResult) }
+                        item { LanScannerPanel(lanScanning, lanProgress, lanStage, lanResult) { if (!lanScanning) lanScanning = true } }
                         item { Section("QUICK TOOLS", "Diagnostic shortcuts") }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("PING", "Latency & loss", Icons.Default.NetworkPing, Modifier.weight(1f)); ToolTile("SPEED", "Download / upload", Icons.Default.Speed, Modifier.weight(1f)) } }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("DNS", "Resolver test", Icons.Default.Dns, Modifier.weight(1f)); ToolTile("LAN", "Device scan", Icons.Default.Devices, Modifier.weight(1f)) } }
-                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.4.1", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
+                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.5.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
                     }
                 }
             }
@@ -327,6 +418,53 @@ private fun SpeedTestPanel(active: Boolean, progress: Float, stage: String, live
     }
 }
 
+
+
+@Composable
+private fun LanScannerPanel(active: Boolean, progress: Float, stage: String, result: LanScanResult?, start: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(card).border(1.dp, cyan.copy(alpha = .3f), RoundedCornerShape(18.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("LAN DEVICE SCANNER", color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                Text("Local network // Host discovery", color = muted, fontSize = 10.sp)
+            }
+            Icon(Icons.Default.Radar, null, tint = cyan, modifier = Modifier.size(25.dp))
+        }
+        if (active) {
+            Text("${(progress * 100).toInt()}%", color = green, fontSize = 25.sp, fontWeight = FontWeight.Black)
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape), color = cyan, trackColor = Color(0xFF1C3349))
+        } else if (result != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Metric("SUBNET", result.subnet, "", cyan, Modifier.weight(1f))
+                Metric("SCANNED", result.scanned.toString(), "IP", green, Modifier.weight(1f))
+                Metric("FOUND", result.hosts.size.toString(), "HOST", amber, Modifier.weight(1f))
+            }
+        }
+        Text(stage, color = if (active) green else muted, fontSize = 9.sp, letterSpacing = .7.sp)
+        if (result != null) {
+            if (result.hosts.isEmpty()) Text("Belum ada perangkat yang merespons metode pemindaian ini.", color = muted, fontSize = 11.sp)
+            else {
+                result.hosts.take(40).forEach { host ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(Color(0xFF101F30)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Devices, null, tint = green, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(host.ip, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(host.label + " • " + host.openPorts, color = muted, fontSize = 9.sp)
+                        }
+                        Icon(Icons.Default.Circle, null, tint = green, modifier = Modifier.size(7.dp))
+                    }
+                }
+                if (result.hosts.size > 40) Text("Menampilkan 40 dari " + result.hosts.size + " perangkat.", color = muted, fontSize = 9.sp)
+            }
+            Text(result.note, color = muted, fontSize = 9.sp)
+        } else Text("Mencari perangkat yang merespons pada subnet Wi-Fi lokal. Pemindaian tidak mengakses isi perangkat.", color = muted, fontSize = 10.sp)
+        Button(start, enabled = !active, modifier = Modifier.fillMaxWidth().height(46.dp), shape = RoundedCornerShape(11.dp), colors = ButtonDefaults.buttonColors(containerColor = cyan, contentColor = Color(0xFF04101B))) {
+            Icon(Icons.Default.Radar, null); Spacer(Modifier.width(8.dp)); Text(if (result == null) "MULAI LAN SCAN" else "SCAN ULANG", fontWeight = FontWeight.Black)
+        }
+        Text("Catatan: MAC address tidak ditampilkan karena Android membatasi aksesnya. Perangkat yang memblokir ICMP dan port umum mungkin tidak terdeteksi.", color = muted, fontSize = 9.sp)
+    }
+}
 
 @Composable
 private fun DiagnosisPanel(report: NetworkSnapshot?, speed: SpeedTestResult?) {
