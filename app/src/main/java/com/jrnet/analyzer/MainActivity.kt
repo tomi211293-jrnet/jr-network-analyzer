@@ -9,6 +9,8 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.InetAddress
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
@@ -136,6 +138,71 @@ private suspend fun runNetworkDiagnostics(context: Context, onStage: (String) ->
     )
 }
 
+
+private data class SpeedTestResult(val downloadMbps: Double, val uploadMbps: Double, val downloadBytes: Long, val uploadBytes: Long, val durationSeconds: Double)
+
+private suspend fun runSpeedTest(onUpdate: (String, Float, Double) -> Unit): SpeedTestResult = withContext(Dispatchers.IO) {
+    val downBytes = 10L * 1024L * 1024L
+    val upBytes = 5L * 1024L * 1024L
+    val buffer = ByteArray(64 * 1024)
+    var downMbps = 0.0
+    var upMbps = 0.0
+    val allStart = System.nanoTime()
+    onUpdate("DOWNLOAD TEST // CLOUDFLARE", 0f, 0.0)
+    val down = (URL("https://speed.cloudflare.com/__down?bytes=" + downBytes + "&cache=" + System.nanoTime()).openConnection() as HttpURLConnection)
+    var received = 0L
+    val downStart = System.nanoTime()
+    try {
+        down.requestMethod = "GET"
+        down.connectTimeout = 15000
+        down.readTimeout = 25000
+        down.useCaches = false
+        down.setRequestProperty("Cache-Control", "no-cache")
+        val code = down.responseCode
+        if (code !in 200..299) throw IllegalStateException("Download server HTTP " + code)
+        down.inputStream.use { input ->
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                received += n
+                val sec = (System.nanoTime() - downStart).coerceAtLeast(1L) / 1_000_000_000.0
+                downMbps = received * 8.0 / sec / 1_000_000.0
+                onUpdate("DOWNLOAD TEST // CLOUDFLARE", (received.toFloat() / downBytes).coerceIn(0f, 1f) * 0.5f, downMbps)
+            }
+        }
+    } finally { down.disconnect() }
+    if (received == 0L) throw IllegalStateException("Data download kosong")
+
+    onUpdate("UPLOAD TEST // CLOUDFLARE", 0.5f, 0.0)
+    val up = (URL("https://speed.cloudflare.com/__up").openConnection() as HttpURLConnection)
+    var sent = 0L
+    val upStart = System.nanoTime()
+    try {
+        up.requestMethod = "POST"
+        up.doOutput = true
+        up.connectTimeout = 15000
+        up.readTimeout = 25000
+        up.useCaches = false
+        up.setRequestProperty("Content-Type", "application/octet-stream")
+        up.setFixedLengthStreamingMode(upBytes)
+        up.outputStream.use { output ->
+            while (sent < upBytes) {
+                val n = minOf(buffer.size.toLong(), upBytes - sent).toInt()
+                output.write(buffer, 0, n)
+                sent += n
+                val sec = (System.nanoTime() - upStart).coerceAtLeast(1L) / 1_000_000_000.0
+                upMbps = sent * 8.0 / sec / 1_000_000.0
+                onUpdate("UPLOAD TEST // CLOUDFLARE", 0.5f + sent.toFloat() / upBytes * 0.5f, upMbps)
+            }
+            output.flush()
+        }
+        val code = up.responseCode
+        if (code !in 200..299) throw IllegalStateException("Upload server HTTP " + code)
+        up.inputStream.use { input -> while (input.read(buffer) != -1) { } }
+    } finally { up.disconnect() }
+    SpeedTestResult(downMbps, upMbps, received, sent, (System.nanoTime() - allStart) / 1_000_000_000.0)
+}
+
 @Composable
 private fun AnalyzerScreen() {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -143,6 +210,11 @@ private fun AnalyzerScreen() {
     var progress by remember { mutableFloatStateOf(0f) }
     var stage by remember { mutableStateOf("SYSTEM READY // MENUNGGU PERINTAH") }
     var report by remember { mutableStateOf<NetworkSnapshot?>(null) }
+    var speedTesting by remember { mutableStateOf(false) }
+    var speedProgress by remember { mutableFloatStateOf(0f) }
+    var speedStage by remember { mutableStateOf("READY // SIAP UJI KECEPATAN") }
+    var liveSpeed by remember { mutableStateOf(0.0) }
+    var speedResult by remember { mutableStateOf<SpeedTestResult?>(null) }
     var tab by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(scanning) {
@@ -164,6 +236,27 @@ private fun AnalyzerScreen() {
         }
     }
 
+
+    LaunchedEffect(speedTesting) {
+        if (speedTesting) {
+            speedResult = null
+            speedProgress = 0f
+            liveSpeed = 0.0
+            try {
+                speedResult = runSpeedTest { currentStage, currentProgress, currentSpeed ->
+                    speedStage = currentStage
+                    speedProgress = currentProgress
+                    liveSpeed = currentSpeed
+                }
+                speedProgress = 1f
+                speedStage = "TEST COMPLETE // HASIL AKTUAL"
+            } catch (e: Exception) {
+                speedStage = "TEST FAILED // " + (e.message ?: e.javaClass.simpleName)
+            }
+            speedTesting = false
+        }
+    }
+
     MaterialTheme(colorScheme = darkColorScheme(background = night, surface = card, primary = cyan, secondary = green)) {
         Scaffold(containerColor = night, bottomBar = {
             NavigationBar(containerColor = Color(0xFF08111E)) {
@@ -181,14 +274,50 @@ private fun AnalyzerScreen() {
                         item { NetworkCard(report) }
                         item { ScanPanel(scanning, progress, stage) { if (!scanning) scanning = true } }
                         report?.let { live -> item { ResultsPreview(live) } }
+                        item { SpeedTestPanel(speedTesting, speedProgress, speedStage, liveSpeed, speedResult) { if (!speedTesting) speedTesting = true } }
                         item { Section("QUICK TOOLS", "Diagnostic shortcuts") }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("PING", "Latency & loss", Icons.Default.NetworkPing, Modifier.weight(1f)); ToolTile("SPEED", "Download / upload", Icons.Default.Speed, Modifier.weight(1f)) } }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("DNS", "Resolver test", Icons.Default.Dns, Modifier.weight(1f)); ToolTile("LAN", "Device scan", Icons.Default.Devices, Modifier.weight(1f)) } }
-                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.2.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
+                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.3.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
                     }
                 }
             }
         }
+    }
+}
+
+
+@Composable
+private fun SpeedTestPanel(active: Boolean, progress: Float, stage: String, liveMbps: Double, result: SpeedTestResult?, start: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(card).border(1.dp, green.copy(alpha = .3f), RoundedCornerShape(18.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("INTERNET SPEED TEST", color = green, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                Text("Cloudflare Edge // Download & Upload", color = muted, fontSize = 10.sp)
+            }
+            Icon(Icons.Default.Speed, null, tint = green, modifier = Modifier.size(24.dp))
+        }
+        if (active) {
+            Text(if (liveMbps > 0) String.format(java.util.Locale.US, "%.2f Mbps", liveMbps) else "MENGHUBUNGKAN...", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Black)
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape), color = green, trackColor = Color(0xFF1C3349))
+            Text(stage, color = cyan, fontSize = 9.sp, letterSpacing = .7.sp)
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Metric("DOWNLOAD", result?.let { String.format(java.util.Locale.US, "%.2f", it.downloadMbps) } ?: "--", "Mbps", green, Modifier.weight(1f))
+                Metric("UPLOAD", result?.let { String.format(java.util.Locale.US, "%.2f", it.uploadMbps) } ?: "--", "Mbps", cyan, Modifier.weight(1f))
+            }
+            Text(stage, color = if (result != null) green else muted, fontSize = 9.sp)
+            if (result != null) {
+                val downMb = String.format(java.util.Locale.US, "%.1f", result.downloadBytes / 1048576.0)
+                val upMb = String.format(java.util.Locale.US, "%.1f", result.uploadBytes / 1048576.0)
+                val seconds = String.format(java.util.Locale.US, "%.1f", result.durationSeconds)
+                Text("Data terukur: " + downMb + " MB download • " + upMb + " MB upload • " + seconds + " detik", color = muted, fontSize = 9.sp)
+            }
+            Button(start, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(11.dp), colors = ButtonDefaults.buttonColors(containerColor = green, contentColor = Color(0xFF04101B))) {
+                Icon(Icons.Default.Speed, null); Spacer(Modifier.width(8.dp)); Text(if (result == null) "MULAI SPEED TEST" else "ULANGI SPEED TEST", fontWeight = FontWeight.Black)
+            }
+        }
+        Text("Pengujian memakai server Cloudflare melalui internet. Hasil dapat berbeda dari speed ISP karena rute, Wi-Fi, perangkat, dan beban server. Sekitar 10 MB download + 5 MB upload digunakan per tes.", color = muted, fontSize = 9.sp)
     }
 }
 
