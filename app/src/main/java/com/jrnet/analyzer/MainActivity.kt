@@ -176,6 +176,7 @@ private suspend fun runSpeedTest(onUpdate: (String, Float, Double) -> Unit): Spe
     onUpdate("UPLOAD TEST // CLOUDFLARE", 0.5f, 0.0)
     val up = (URL("https://speed.cloudflare.com/__up").openConnection() as HttpURLConnection)
     var sent = 0L
+    val uploadBuffer = ByteArray(64 * 1024).also { java.security.SecureRandom().nextBytes(it) }
     val upStart = System.nanoTime()
     try {
         up.requestMethod = "POST"
@@ -184,21 +185,25 @@ private suspend fun runSpeedTest(onUpdate: (String, Float, Double) -> Unit): Spe
         up.readTimeout = 25000
         up.useCaches = false
         up.setRequestProperty("Content-Type", "application/octet-stream")
+        up.setRequestProperty("Cache-Control", "no-cache")
         up.setFixedLengthStreamingMode(upBytes)
         up.outputStream.use { output ->
             while (sent < upBytes) {
-                val n = minOf(buffer.size.toLong(), upBytes - sent).toInt()
-                output.write(buffer, 0, n)
+                val n = minOf(uploadBuffer.size.toLong(), upBytes - sent).toInt()
+                output.write(uploadBuffer, 0, n)
                 sent += n
                 val sec = (System.nanoTime() - upStart).coerceAtLeast(1L) / 1_000_000_000.0
-                upMbps = sent * 8.0 / sec / 1_000_000.0
-                onUpdate("UPLOAD TEST // CLOUDFLARE", 0.5f + sent.toFloat() / upBytes * 0.5f, upMbps)
+                val sendingMbps = sent * 8.0 / sec / 1_000_000.0
+                onUpdate("UPLOAD TEST // SENDING DATA", 0.5f + sent.toFloat() / upBytes * 0.45f, sendingMbps)
             }
             output.flush()
         }
         val code = up.responseCode
         if (code !in 200..299) throw IllegalStateException("Upload server HTTP " + code)
         up.inputStream.use { input -> while (input.read(buffer) != -1) { } }
+        val uploadElapsed = (System.nanoTime() - upStart).coerceAtLeast(1L) / 1_000_000_000.0
+        upMbps = sent * 8.0 / uploadElapsed / 1_000_000.0
+        onUpdate("UPLOAD COMPLETE // SERVER ACKNOWLEDGED", 1f, upMbps)
     } finally { up.disconnect() }
     SpeedTestResult(downMbps, upMbps, received, sent, (System.nanoTime() - allStart) / 1_000_000_000.0)
 }
@@ -279,7 +284,7 @@ private fun AnalyzerScreen() {
                         item { Section("QUICK TOOLS", "Diagnostic shortcuts") }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("PING", "Latency & loss", Icons.Default.NetworkPing, Modifier.weight(1f)); ToolTile("SPEED", "Download / upload", Icons.Default.Speed, Modifier.weight(1f)) } }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("DNS", "Resolver test", Icons.Default.Dns, Modifier.weight(1f)); ToolTile("LAN", "Device scan", Icons.Default.Devices, Modifier.weight(1f)) } }
-                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.4.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
+                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.4.1", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
                     }
                 }
             }
