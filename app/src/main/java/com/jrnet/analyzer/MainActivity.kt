@@ -1,6 +1,16 @@
 package com.jrnet.analyzer
 
 import android.os.Bundle
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.LinkProperties
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.InetAddress
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.*
@@ -39,29 +49,118 @@ private val green = Color(0xFF36F5A4)
 private val amber = Color(0xFFFFB547)
 private val muted = Color(0xFF8BA2B9)
 
+private data class NetworkSnapshot(
+    val type: String,
+    val localIp: String,
+    val gateway: String,
+    val internetAvailable: Boolean,
+    val gatewayAvgMs: Long?,
+    val internetAvgMs: Long?,
+    val jitterMs: Long?,
+    val packetLoss: Int,
+    val dnsMs: Long?,
+    val detail: String
+)
+
+private suspend fun runNetworkDiagnostics(context: Context, onStage: (String) -> Unit): NetworkSnapshot = withContext(Dispatchers.IO) {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val network = cm.activeNetwork
+    val caps = network?.let { cm.getNetworkCapabilities(it) }
+    val props = network?.let { cm.getLinkProperties(it) }
+    val type = when {
+        caps == null -> "OFFLINE"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WI-FI"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "MOBILE DATA"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
+        else -> "NETWORK"
+    }
+    val localIp = props?.linkAddresses?.mapNotNull { it.address as? Inet4Address }?.firstOrNull()?.hostAddress ?: "--"
+    val gateway = props?.routes?.firstOrNull { it.isDefaultRoute }?.gateway?.hostAddress ?: "--"
+
+    onStage("SCANNING LOCAL GATEWAY")
+    val gatewayTimes = mutableListOf<Long>()
+    var gatewayFailures = 0
+    if (gateway != "--") {
+        repeat(4) {
+            try {
+                val begin = System.nanoTime()
+                val reachable = InetAddress.getByName(gateway).isReachable(1200)
+                val elapsed = (System.nanoTime() - begin) / 1_000_000
+                if (reachable) gatewayTimes.add(elapsed) else gatewayFailures++
+            } catch (_: Exception) { gatewayFailures++ }
+        }
+    } else gatewayFailures = 4
+
+    onStage("TESTING INTERNET PATH")
+    val internetTimes = mutableListOf<Long>()
+    var internetFailures = 0
+    repeat(4) {
+        try {
+            val socket = Socket()
+            val begin = System.nanoTime()
+            socket.connect(InetSocketAddress("1.1.1.1", 443), 1800)
+            val elapsed = (System.nanoTime() - begin) / 1_000_000
+            socket.close()
+            internetTimes.add(elapsed)
+        } catch (_: Exception) { internetFailures++ }
+    }
+
+    onStage("ANALYZING DNS RESPONSE")
+    val dnsTime = try {
+        val begin = System.nanoTime()
+        InetAddress.getAllByName("example.com")
+        (System.nanoTime() - begin) / 1_000_000
+    } catch (_: Exception) { null }
+
+    val sorted = internetTimes.sorted()
+    val jitter = if (sorted.size >= 2) {
+        val samples = internetTimes
+        val diffs = samples.zipWithNext { a, b -> kotlin.math.abs(b - a) }
+        diffs.average().toLong()
+    } else null
+    NetworkSnapshot(
+        type = type,
+        localIp = localIp,
+        gateway = gateway,
+        internetAvailable = internetTimes.isNotEmpty(),
+        gatewayAvgMs = gatewayTimes.takeIf { it.isNotEmpty() }?.average()?.toLong(),
+        internetAvgMs = internetTimes.takeIf { it.isNotEmpty() }?.average()?.toLong(),
+        jitterMs = jitter,
+        packetLoss = internetFailures * 25,
+        dnsMs = dnsTime,
+        detail = when {
+            network == null -> "Tidak ada jaringan aktif."
+            internetTimes.isEmpty() -> "Gateway terdeteksi, tetapi koneksi TCP ke 1.1.1.1:443 gagal."
+            else -> "Uji gateway menggunakan Android reachability; uji internet menggunakan koneksi TCP ke 1.1.1.1:443."
+        }
+    )
+}
+
 @Composable
 private fun AnalyzerScreen() {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var scanning by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var stage by remember { mutableStateOf("SYSTEM READY // MENUNGGU PERINTAH") }
-    var results by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf<NetworkSnapshot?>(null) }
     var tab by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(scanning) {
         if (scanning) {
-            results = false
-            val stages = listOf("INITIALIZING NETWORK", "SCANNING LOCAL GATEWAY", "TESTING INTERNET PATH", "ANALYZING DNS RESPONSE", "MEASURING CONNECTION", "GENERATING REPORT")
-            stages.forEachIndexed { index, text ->
-                stage = text
-                repeat(16) { step ->
-                    progress = (index * 16 + step + 1) / 96f
-                    delay(60)
+            report = null
+            progress = 0f
+            val stages = listOf("INITIALIZING NETWORK", "SCANNING LOCAL GATEWAY", "TESTING INTERNET PATH", "ANALYZING DNS RESPONSE")
+            try {
+                val result = runNetworkDiagnostics(context) { current ->
+                    stage = current
                 }
+                report = result
+                progress = 1f
+                stage = "SCAN COMPLETE // LIVE NETWORK DATA"
+            } catch (e: Exception) {
+                stage = "SCAN ERROR // ${e.javaClass.simpleName}"
             }
-            progress = 1f
-            stage = "SCAN COMPLETE // UI DEMO"
             scanning = false
-            results = true
         }
     }
 
@@ -79,13 +178,13 @@ private fun AnalyzerScreen() {
                 Column(Modifier.weight(1f).fillMaxWidth()) {
                     androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item { Header() }
-                        item { NetworkCard() }
-                        item { ScanPanel(scanning, progress, stage) { if (!scanning) { progress = 0f; scanning = true } } }
-                        if (results) item { ResultsPreview() }
+                        item { NetworkCard(report) }
+                        item { ScanPanel(scanning, progress, stage) { if (!scanning) scanning = true } }
+                        report?.let { live -> item { ResultsPreview(live) } }
                         item { Section("QUICK TOOLS", "Diagnostic shortcuts") }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("PING", "Latency & loss", Icons.Default.NetworkPing, Modifier.weight(1f)); ToolTile("SPEED", "Download / upload", Icons.Default.Speed, Modifier.weight(1f)) } }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("DNS", "Resolver test", Icons.Default.Dns, Modifier.weight(1f)); ToolTile("LAN", "Device scan", Icons.Default.Devices, Modifier.weight(1f)) } }
-                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.1.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
+                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.2.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
                     }
                 }
             }
@@ -107,22 +206,22 @@ private fun Header() {
 }
 
 @Composable
-private fun NetworkCard() {
+private fun NetworkCard(report: NetworkSnapshot?) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(card).border(1.dp, Color(0xFF20364D), RoundedCornerShape(16.dp)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Wifi, null, tint = green, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.Wifi, null, tint = if (report?.internetAvailable == true) green else amber, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text("CONNECTION STATUS", color = muted, fontSize = 10.sp, letterSpacing = 1.sp)
             Spacer(Modifier.weight(1f))
-            Text("CHECKING", color = green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(if (report == null) "NOT TESTED" else if (report.internetAvailable) "ONLINE" else "LIMITED / OFFLINE", color = if (report?.internetAvailable == true) green else amber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(12.dp))
         Row {
-            Column(Modifier.weight(1f)) { Text("Network type", color = muted, fontSize = 10.sp); Text("Wi-Fi / Mobile", color = Color.White, fontWeight = FontWeight.SemiBold) }
-            Column(horizontalAlignment = Alignment.End) { Text("LOCAL IP", color = muted, fontSize = 10.sp); Text("Detecting…", color = cyan, fontWeight = FontWeight.Bold) }
+            Column(Modifier.weight(1f)) { Text("NETWORK TYPE", color = muted, fontSize = 10.sp); Text(report?.type ?: "Belum diperiksa", color = Color.White, fontWeight = FontWeight.SemiBold) }
+            Column(horizontalAlignment = Alignment.End) { Text("LOCAL IP", color = muted, fontSize = 10.sp); Text(report?.localIp ?: "--", color = cyan, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(8.dp))
-        Text("Data koneksi aktual akan ditampilkan setelah modul deteksi ditambahkan.", color = muted, fontSize = 10.sp)
+        Text("Gateway: ${report?.gateway ?: "--"}", color = muted, fontSize = 10.sp)
     }
 }
 
@@ -186,21 +285,23 @@ private fun ToolTile(title: String, subtitle: String, icon: androidx.compose.ui.
 }
 
 @Composable
-private fun ResultsPreview() {
+private fun ResultsPreview(report: NetworkSnapshot) {
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Section("SCAN SUMMARY", "Preview • bukan hasil ukur aktual")
+        Section("LIVE SCAN SUMMARY", "Hasil pengukuran aktual perangkat")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Metric("PING", "--", "ms", green, Modifier.weight(1f))
-            Metric("JITTER", "--", "ms", cyan, Modifier.weight(1f))
-            Metric("LOSS", "--", "%", green, Modifier.weight(1f))
+            Metric("GW RESPONSE", report.gatewayAvgMs?.toString() ?: "--", "ms", if (report.gatewayAvgMs != null) green else amber, Modifier.weight(1f))
+            Metric("INTERNET TCP", report.internetAvgMs?.toString() ?: "--", "ms", if (report.internetAvgMs != null) cyan else amber, Modifier.weight(1f))
+            Metric("LOSS", report.packetLoss.toString(), "%", if (report.packetLoss == 0) green else amber, Modifier.weight(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Metric("DOWNLOAD", "--", "Mbps", cyan, Modifier.weight(1f))
-            Metric("UPLOAD", "--", "Mbps", cyan, Modifier.weight(1f))
+            Metric("JITTER", report.jitterMs?.toString() ?: "--", "ms", cyan, Modifier.weight(1f))
+            Metric("DNS LOOKUP", report.dnsMs?.toString() ?: "--", "ms", green, Modifier.weight(1f))
         }
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(card).border(1.dp, amber.copy(alpha = .4f), RoundedCornerShape(14.dp)).padding(13.dp)) {
-            Text("DEMO MODE", color = amber, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Text("Animasi scan sudah berjalan. Modul pengukuran jaringan asli akan dibuat pada tahap selanjutnya.", color = muted, fontSize = 11.sp)
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(card).border(1.dp, cyan.copy(alpha = .3f), RoundedCornerShape(14.dp)).padding(13.dp)) {
+            Text("DIAGNOSTIC NOTES", color = cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Spacer(Modifier.height(5.dp))
+            Text(report.detail, color = muted, fontSize = 11.sp)
+            Text("Catatan: gateway memakai Android isReachable (ICMP dapat dibatasi perangkat/jaringan). Latensi internet adalah waktu koneksi TCP ke 1.1.1.1 port 443, bukan ICMP ping murni. Packet loss dihitung dari 4 percobaan TCP.", color = muted, fontSize = 10.sp)
         }
     }
 }
