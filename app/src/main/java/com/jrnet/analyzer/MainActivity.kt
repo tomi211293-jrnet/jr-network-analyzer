@@ -36,6 +36,7 @@ private val night = Color(0xFF060B14)
 private val card = Color(0xFF0D1726)
 private val cyan = Color(0xFF20D9FF)
 private val green = Color(0xFF36F5A4)
+private val amber = Color(0xFFFFB547)
 private val muted = Color(0xFF8BA2B9)
 
 @Composable
