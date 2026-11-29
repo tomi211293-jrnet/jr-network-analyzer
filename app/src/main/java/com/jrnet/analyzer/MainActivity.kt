@@ -206,6 +206,103 @@ private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) 
             "Pemindaian memakai Android reachability dan koneksi TCP ke port umum. Perangkat yang memblokir kedua metode bisa tidak terdeteksi.")
 }
 
+
+private data class PingSummary(
+    val target: String,
+    val resolvedIp: String,
+    val sent: Int,
+    val received: Int,
+    val minMs: Long?,
+    val avgMs: Long?,
+    val maxMs: Long?,
+    val jitterMs: Long?,
+    val samples: List<Long>,
+    val method: String
+)
+
+private data class TraceHop(val number: Int, val address: String, val latency: String, val reached: Boolean)
+
+private fun validTarget(value: String): Boolean {
+    val v = value.trim()
+    return v.isNotEmpty() && v.length <= 253 &&
+        v.matches(Regex("(?i)[a-z0-9.-]+")) &&
+        !v.startsWith(".") && !v.endsWith(".") && !v.contains("..")
+}
+
+private fun runSystemPing(target: String, ttl: Int? = null): String? {
+    return try {
+        val command = mutableListOf("ping", "-c", "1", "-W", "1")
+        if (ttl != null) { command.add("-t"); command.add(ttl.toString()) }
+        command.add(target)
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        if (process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) output else {
+            process.destroyForcibly()
+            output
+        }
+    } catch (_: Exception) { null }
+}
+
+private fun parsePingTime(output: String): Long? {
+    val match = Regex("time[=<]([0-9]+(?:\\.[0-9]+)?)\\s*ms", RegexOption.IGNORE_CASE).find(output) ?: return null
+    return match.groupValues[1].toDoubleOrNull()?.toLong()
+}
+
+private suspend fun runAdvancedPing(targetInput: String, onProgress: (Int, String) -> Unit): PingSummary = withContext(Dispatchers.IO) {
+    val target = targetInput.trim()
+    if (!validTarget(target)) throw IllegalArgumentException("Masukkan IP atau domain yang valid")
+    val resolved = InetAddress.getByName(target).hostAddress ?: target
+    val times = mutableListOf<Long>()
+    var received = 0
+    var method = "ICMP ping (Android system ping)"
+    repeat(5) { index ->
+        onProgress(index + 1, "PING $target // SEQUENCE ${index + 1}/5")
+        val output = runSystemPing(resolved)
+        val time = output?.let { parsePingTime(it) }
+        if (time != null) {
+            times.add(time)
+            received++
+        } else if (output == null && index == 0) {
+            method = "TCP connect fallback :443"
+        }
+        if (output == null) {
+            try {
+                Socket().use { socket ->
+                    val begin = System.nanoTime()
+                    socket.connect(InetSocketAddress(resolved, 443), 1800)
+                    val ms = ((System.nanoTime() - begin) / 1_000_000).coerceAtLeast(0L)
+                    times.add(ms)
+                    received++
+                }
+            } catch (_: Exception) { }
+        }
+        if (index < 4) kotlinx.coroutines.delay(450)
+    }
+    val sorted = times.sorted()
+    val jitter = if (times.size >= 2) times.zipWithNext { a, b -> kotlin.math.abs(b - a) }.average().toLong() else null
+    PingSummary(target, resolved, 5, received, sorted.firstOrNull(), times.takeIf { it.isNotEmpty() }?.average()?.toLong(),
+        sorted.lastOrNull(), jitter, times, method)
+}
+
+private suspend fun runTraceRoute(targetInput: String, onProgress: (Int, String) -> Unit): List<TraceHop> = withContext(Dispatchers.IO) {
+    val target = targetInput.trim()
+    if (!validTarget(target)) throw IllegalArgumentException("Masukkan IP atau domain yang valid")
+    val destination = InetAddress.getByName(target).hostAddress ?: target
+    val hops = mutableListOf<TraceHop>()
+    for (ttl in 1..10) {
+        onProgress(ttl, "TRACE ROUTE // HOP $ttl")
+        val output = runSystemPing(destination, ttl)
+        if (output == null) throw IllegalStateException("Perintah ping Android tidak tersedia untuk traceroute")
+        val time = parsePingTime(output)
+        val address = Regex("(?:From )?((?:[0-9]{1,3}\\.){3}[0-9]{1,3})").find(output)?.groupValues?.get(1)
+            ?: if (time != null) destination else "*"
+        val reached = address == destination
+        hops.add(TraceHop(ttl, address, time?.let { "$it ms" } ?: if (address == "*") "TIMEOUT" else "<1s / ICMP", reached))
+        if (reached) break
+    }
+    hops
+}
+
 private data class SpeedTestResult(val downloadMbps: Double, val uploadMbps: Double, val downloadBytes: Long, val uploadBytes: Long, val durationSeconds: Double)
 
 private suspend fun runSpeedTest(onUpdate: (String, Float, Double) -> Unit): SpeedTestResult = withContext(Dispatchers.IO) {
@@ -292,6 +389,13 @@ private fun AnalyzerScreen() {
     var lanProgress by remember { mutableFloatStateOf(0f) }
     var lanStage by remember { mutableStateOf("READY // MENUNGGU PEMINDAIAN") }
     var lanResult by remember { mutableStateOf<LanScanResult?>(null) }
+    var pingTarget by remember { mutableStateOf("1.1.1.1") }
+    var pingRunning by remember { mutableStateOf(false) }
+    var pingStage by remember { mutableStateOf("READY // MENUNGGU PING") }
+    var pingSummary by remember { mutableStateOf<PingSummary?>(null) }
+    var traceRunning by remember { mutableStateOf(false) }
+    var traceStage by remember { mutableStateOf("READY // MENUNGGU TRACEROUTE") }
+    var traceHops by remember { mutableStateOf<List<TraceHop>>(emptyList()) }
 
     LaunchedEffect(scanning) {
         if (scanning) {
@@ -352,6 +456,33 @@ private fun AnalyzerScreen() {
         }
     }
 
+
+    LaunchedEffect(pingRunning) {
+        if (pingRunning) {
+            pingSummary = null
+            try {
+                pingSummary = runAdvancedPing(pingTarget) { _, stageText -> pingStage = stageText }
+                pingStage = "PING COMPLETE // ${pingSummary?.received ?: 0}/5 RESPONSES"
+            } catch (e: Exception) {
+                pingStage = "PING FAILED // " + (e.message ?: e.javaClass.simpleName)
+            }
+            pingRunning = false
+        }
+    }
+
+    LaunchedEffect(traceRunning) {
+        if (traceRunning) {
+            traceHops = emptyList()
+            try {
+                traceHops = runTraceRoute(pingTarget) { _, stageText -> traceStage = stageText }
+                traceStage = "TRACE COMPLETE // ${traceHops.size} HOPS"
+            } catch (e: Exception) {
+                traceStage = "TRACE FAILED // " + (e.message ?: e.javaClass.simpleName)
+            }
+            traceRunning = false
+        }
+    }
+
     MaterialTheme(colorScheme = darkColorScheme(background = night, surface = card, primary = cyan, secondary = green)) {
         Scaffold(containerColor = night, bottomBar = {
             NavigationBar(containerColor = Color(0xFF08111E)) {
@@ -372,10 +503,11 @@ private fun AnalyzerScreen() {
                         item { SpeedTestPanel(speedTesting, speedProgress, speedStage, liveSpeed, speedResult) { if (!speedTesting) speedTesting = true } }
                         item { DiagnosisPanel(report, speedResult) }
                         item { LanScannerPanel(lanScanning, lanProgress, lanStage, lanResult) { if (!lanScanning) lanScanning = true } }
+                        item { AdvancedPingPanel(pingTarget, { pingTarget = it }, pingRunning, pingStage, pingSummary, { if (!pingRunning) pingRunning = true }, traceRunning, traceStage, traceHops, { if (!traceRunning) traceRunning = true }) }
                         item { Section("QUICK TOOLS", "Diagnostic shortcuts") }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("PING", "Latency & loss", Icons.Default.NetworkPing, Modifier.weight(1f)); ToolTile("SPEED", "Download / upload", Icons.Default.Speed, Modifier.weight(1f)) } }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("DNS", "Resolver test", Icons.Default.Dns, Modifier.weight(1f)); ToolTile("LAN", "Device scan", Icons.Default.Devices, Modifier.weight(1f)) } }
-                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.5.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
+                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.6.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
                     }
                 }
             }
@@ -419,6 +551,55 @@ private fun SpeedTestPanel(active: Boolean, progress: Float, stage: String, live
 }
 
 
+
+
+@Composable
+private fun AdvancedPingPanel(
+    target: String, onTarget: (String) -> Unit,
+    pingActive: Boolean, pingStage: String, summary: PingSummary?, runPing: () -> Unit,
+    traceActive: Boolean, traceStage: String, hops: List<TraceHop>, runTrace: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(card).border(1.dp, cyan.copy(alpha = .3f), RoundedCornerShape(18.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("ADVANCED PING // TRACEROUTE", color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Text("Latency • Jitter • Packet loss • Route hops", color = muted, fontSize = 10.sp)
+        OutlinedTextField(value = target, onValueChange = onTarget, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Target IP / Domain") }, placeholder = { Text("1.1.1.1 atau google.com") }, colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = cyan, unfocusedBorderColor = muted, focusedLabelColor = cyan, unfocusedLabelColor = muted))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(runPing, enabled = !pingActive && !traceActive, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = cyan, contentColor = Color(0xFF04101B))) {
+                Icon(Icons.Default.NetworkPing, null); Spacer(Modifier.width(5.dp)); Text(if (pingActive) "PING..." else "RUN PING")
+            }
+            OutlinedButton(runTrace, enabled = !pingActive && !traceActive, modifier = Modifier.weight(1f), colors = ButtonDefaults.outlinedButtonColors(contentColor = green)) {
+                Icon(Icons.Default.Route, null); Spacer(Modifier.width(5.dp)); Text(if (traceActive) "TRACE..." else "TRACEROUTE")
+            }
+        }
+        if (pingActive) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = cyan)
+        Text(pingStage, color = if (pingActive) green else muted, fontSize = 9.sp)
+        if (summary != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Metric("MIN", summary.minMs?.toString() ?: "--", "ms", green, Modifier.weight(1f))
+                Metric("AVG", summary.avgMs?.toString() ?: "--", "ms", cyan, Modifier.weight(1f))
+                Metric("MAX", summary.maxMs?.toString() ?: "--", "ms", amber, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Metric("LOSS", ((summary.sent - summary.received) * 100 / summary.sent).toString(), "%", if (summary.received == summary.sent) green else amber, Modifier.weight(1f))
+                Metric("JITTER", summary.jitterMs?.toString() ?: "--", "ms", cyan, Modifier.weight(1f))
+                Metric("REPLY", "${summary.received}/${summary.sent}", "", green, Modifier.weight(1f))
+            }
+            Text("Target: ${summary.target} → ${summary.resolvedIp} • ${summary.method}", color = muted, fontSize = 9.sp)
+            Text("Catatan: jika ICMP diblokir, hasil dapat memakai TCP connect ke port 443 dan bukan ping ICMP murni.", color = muted, fontSize = 9.sp)
+        }
+        if (traceActive) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = green)
+        Text(traceStage, color = if (traceActive) green else muted, fontSize = 9.sp)
+        hops.forEach { hop ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF101F30)).padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(hop.number.toString().padStart(2, '0'), color = cyan, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                Spacer(Modifier.width(10.dp))
+                Text(hop.address, color = Color.White, modifier = Modifier.weight(1f), fontSize = 11.sp)
+                Text(hop.latency, color = if (hop.reached) green else muted, fontSize = 9.sp)
+            }
+        }
+        if (hops.isNotEmpty()) Text("Traceroute memakai probe ICMP dengan TTL bertahap. Hop timeout tidak selalu berarti paket data pengguna hilang; router dapat tidak membalas ICMP.", color = muted, fontSize = 9.sp)
+    }
+}
 
 @Composable
 private fun LanScannerPanel(active: Boolean, progress: Float, stage: String, result: LanScanResult?, start: () -> Unit) {
