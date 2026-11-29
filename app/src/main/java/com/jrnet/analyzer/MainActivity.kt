@@ -275,10 +275,11 @@ private fun AnalyzerScreen() {
                         item { ScanPanel(scanning, progress, stage) { if (!scanning) scanning = true } }
                         report?.let { live -> item { ResultsPreview(live) } }
                         item { SpeedTestPanel(speedTesting, speedProgress, speedStage, liveSpeed, speedResult) { if (!speedTesting) speedTesting = true } }
+                        item { DiagnosisPanel(report, speedResult) }
                         item { Section("QUICK TOOLS", "Diagnostic shortcuts") }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("PING", "Latency & loss", Icons.Default.NetworkPing, Modifier.weight(1f)); ToolTile("SPEED", "Download / upload", Icons.Default.Speed, Modifier.weight(1f)) } }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("DNS", "Resolver test", Icons.Default.Dns, Modifier.weight(1f)); ToolTile("LAN", "Device scan", Icons.Default.Devices, Modifier.weight(1f)) } }
-                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.3.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
+                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.4.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
                     }
                 }
             }
@@ -318,6 +319,64 @@ private fun SpeedTestPanel(active: Boolean, progress: Float, stage: String, live
             }
         }
         Text("Pengujian memakai server Cloudflare melalui internet. Hasil dapat berbeda dari speed ISP karena rute, Wi-Fi, perangkat, dan beban server. Sekitar 10 MB download + 5 MB upload digunakan per tes.", color = muted, fontSize = 9.sp)
+    }
+}
+
+
+@Composable
+private fun DiagnosisPanel(report: NetworkSnapshot?, speed: SpeedTestResult?) {
+    val title: String
+    val explanation: String
+    val advice: String
+    val tint: Color
+    when {
+        report == null -> {
+            title = "MENUNGGU HASIL ANALISIS"
+            explanation = "Jalankan analisis jaringan terlebih dahulu agar aplikasi dapat memeriksa IP lokal, gateway, koneksi internet, dan DNS."
+            advice = "Pastikan HP terhubung ke Wi-Fi JR_NET, lalu tekan MULAI ANALISIS."
+            tint = muted
+        }
+        report.type == "OFFLINE" || report.localIp == "--" || report.gateway == "--" -> {
+            title = "PERIKSA KONEKSI LOKAL"
+            explanation = "Perangkat belum memperoleh informasi jaringan lokal yang lengkap. Gangguan bisa berada pada Wi-Fi, DHCP, atau koneksi perangkat ke router."
+            advice = "Periksa koneksi Wi-Fi, alamat IP, dan DHCP router. Hasil ini belum membuktikan kerusakan router."
+            tint = amber
+        }
+        !report.internetAvailable -> {
+            title = "KONEKSI INTERNET BERMASALAH"
+            explanation = if (report.gatewayAvgMs == null) {
+                "Tes TCP ke internet gagal, tetapi tes respons gateway juga tidak memberikan jawaban. Kondisi LAN belum dapat dipastikan karena Android dapat membatasi metode reachability."
+            } else {
+                "Gateway lokal merespons, tetapi koneksi TCP ke 1.1.1.1 port 443 gagal. Gangguan lebih mungkin berada pada jalur WAN, routing, firewall, atau upstream ISP."
+            }
+            advice = "Periksa status WAN MikroTik, default route, NAT, firewall, dan koneksi ISP."
+            tint = amber
+        }
+        report.dnsMs == null -> {
+            title = "PERIKSA DNS"
+            explanation = "Koneksi TCP ke internet berhasil, tetapi resolusi nama example.com gagal. Ini mengarah ke masalah DNS atau resolver."
+            advice = "Periksa DNS router/ISP dan uji resolver alternatif."
+            tint = amber
+        }
+        speed == null -> {
+            title = "KONEKSI TERDETEKSI ONLINE"
+            explanation = "Gateway dan koneksi TCP internet terdeteksi, serta DNS berhasil. Kapasitas dan kestabilan saat trafik tinggi belum dinilai."
+            advice = "Jalankan Speed Test untuk melihat throughput download dan upload."
+            tint = green
+        }
+        else -> {
+            title = "PENGUJIAN JARINGAN SELESAI"
+            explanation = "Koneksi internet dan DNS terdeteksi aktif. Download " + String.format(java.util.Locale.US, "%.2f", speed.downloadMbps) + " Mbps, upload " + String.format(java.util.Locale.US, "%.2f", speed.uploadMbps) + " Mbps."
+            advice = "Bandingkan hasil dengan paket ISP dan lakukan tes ulang pada waktu berbeda bila kecepatan tidak konsisten."
+            tint = green
+        }
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(card).border(1.dp, tint.copy(alpha = .35f), RoundedCornerShape(16.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text("NETWORK DIAGNOSIS // AUTO VERDICT", color = cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Text(title, color = tint, fontSize = 15.sp, fontWeight = FontWeight.Black)
+        Text(explanation, color = Color.White, fontSize = 11.sp)
+        Text("SARAN: " + advice, color = muted, fontSize = 10.sp)
+        Text("Catatan: ini diagnosis awal berbasis tes perangkat, bukan pengganti pemeriksaan langsung router atau jalur ISP. Respons gateway yang kosong tidak otomatis berarti LAN rusak.", color = muted, fontSize = 9.sp)
     }
 }
 
