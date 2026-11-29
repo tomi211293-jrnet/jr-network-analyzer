@@ -372,6 +372,21 @@ private suspend fun runSpeedTest(onUpdate: (String, Float, Double) -> Unit): Spe
     SpeedTestResult(downMbps, upMbps, received, sent, (System.nanoTime() - allStart) / 1_000_000_000.0)
 }
 
+private data class QSample(val sec: Int, val ms: Long?, val mode: String)
+private data class QReport(val sent: Int, val received: Int, val avg: Long?, val min: Long?, val max: Long?, val jitter: Long?, val mode: String)
+private suspend fun monitorQuality(duration: Int, tick: (Int,QSample)->Unit): QReport = withContext(Dispatchers.IO) {
+ val values=mutableListOf<QSample>()
+ repeat(duration) { i ->
+  val output=runSystemPing("1.1.1.1")
+  var ms=output?.let { parsePingTime(it) }; var mode="ICMP"
+  if(output==null) { mode="TCP/443"; try { Socket().use { so -> val t=System.nanoTime(); so.connect(InetSocketAddress("1.1.1.1",443),1200); ms=((System.nanoTime()-t)/1_000_000).coerceAtLeast(0) } } catch(_:Exception){ ms=null } }
+  val v=QSample(i+1,ms,mode); values.add(v); tick(i+1,v)
+  if(i<duration-1) delay(1000)
+ }
+ val ok=values.mapNotNull{it.ms}; val jit=if(ok.size>1) ok.zipWithNext{a,b->kotlin.math.abs(a-b)}.average().toLong() else null
+ QReport(values.size,ok.size,ok.average().takeIf{ok.isNotEmpty()}?.toLong(),ok.minOrNull(),ok.maxOrNull(),jit,values.map{it.mode}.distinct().joinToString(" + "))
+}
+
 @Composable
 private fun AnalyzerScreen() {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -396,6 +411,12 @@ private fun AnalyzerScreen() {
     var traceRunning by remember { mutableStateOf(false) }
     var traceStage by remember { mutableStateOf("READY // MENUNGGU TRACEROUTE") }
     var traceHops by remember { mutableStateOf<List<TraceHop>>(emptyList()) }
+    var qDuration by remember { mutableIntStateOf(30) }
+    var qActive by remember { mutableStateOf(false) }
+    var qProgress by remember { mutableFloatStateOf(0f) }
+    var qStatus by remember { mutableStateOf("READY // MONITOR IDLE") }
+    var qSamples by remember { mutableStateOf<List<QSample>>(emptyList()) }
+    var qReport by remember { mutableStateOf<QReport?>(null) }
 
     LaunchedEffect(scanning) {
         if (scanning) {
@@ -483,6 +504,15 @@ private fun AnalyzerScreen() {
         }
     }
 
+    LaunchedEffect(qActive) {
+      if(qActive) { qSamples=emptyList(); qReport=null; qProgress=0f
+        try { qReport=monitorQuality(qDuration) { n,v -> qSamples=qSamples+v; qProgress=n.toFloat()/qDuration; qStatus="MONITORING // $n/$qDuration" }
+          qStatus="COMPLETE // ${qReport?.received}/${qReport?.sent} REPLY"
+        } catch(e:Exception) { qStatus="ERROR // ${e.message ?: e.javaClass.simpleName}" }
+        qActive=false
+      }
+    }
+
     MaterialTheme(colorScheme = darkColorScheme(background = night, surface = card, primary = cyan, secondary = green)) {
         Scaffold(containerColor = night, bottomBar = {
             NavigationBar(containerColor = Color(0xFF08111E)) {
@@ -504,10 +534,11 @@ private fun AnalyzerScreen() {
                         item { DiagnosisPanel(report, speedResult) }
                         item { LanScannerPanel(lanScanning, lanProgress, lanStage, lanResult) { if (!lanScanning) lanScanning = true } }
                         item { AdvancedPingPanel(pingTarget, { pingTarget = it }, pingRunning, pingStage, pingSummary, { if (!pingRunning) pingRunning = true }, traceRunning, traceStage, traceHops, { if (!traceRunning) traceRunning = true }) }
+                        item { QualityMonitorPanel(qDuration,{qDuration=it},qActive,qProgress,qStatus,qSamples,qReport){if(!qActive)qActive=true} }
                         item { Section("QUICK TOOLS", "Diagnostic shortcuts") }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("PING", "Latency & loss", Icons.Default.NetworkPing, Modifier.weight(1f)); ToolTile("SPEED", "Download / upload", Icons.Default.Speed, Modifier.weight(1f)) } }
                         item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("DNS", "Resolver test", Icons.Default.Dns, Modifier.weight(1f)); ToolTile("LAN", "Device scan", Icons.Default.Devices, Modifier.weight(1f)) } }
-                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.6.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
+                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.7.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
                     }
                 }
             }
@@ -552,6 +583,25 @@ private fun SpeedTestPanel(active: Boolean, progress: Float, stage: String, live
 
 
 
+
+@Composable
+private fun QualityMonitorPanel(duration:Int,onDuration:(Int)->Unit,active:Boolean,progress:Float,status:String,samples:List<QSample>,report:QReport?,start:()->Unit) {
+ val good=samples.mapNotNull{it.ms}; val lost=samples.size-good.size
+ val verdict=when { report==null->"MENUNGGU"; lost*100/samples.size.coerceAtLeast(1)>5 || (report.avg?:999)>150 || (report.jitter?:999)>40->"KUALITAS BURUK"; lost>0 || (report.avg?:999)>80 || (report.jitter?:999)>20->"KUALITAS SEDANG"; else->"KONEKSI STABIL" }
+ val color=if(verdict=="KUALITAS BURUK") amber else if(verdict=="KUALITAS SEDANG") Color(0xFFFFD166) else if(report!=null) green else muted
+ Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(card).border(1.dp,green.copy(alpha=.28f),RoundedCornerShape(18.dp)).padding(15.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
+  Text("NETWORK QUALITY MONITOR",color=green,fontSize=11.sp,fontWeight=FontWeight.Bold); Text("Realtime latency • jitter • packet loss",color=muted,fontSize=10.sp)
+  Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){listOf(30,60,300).forEach{sec->FilterChip(selected=duration==sec,onClick={if(!active)onDuration(sec)},enabled=!active,label={Text(if(sec==300)"5 MIN" else "$sec SEC",fontSize=10.sp)})}}
+  if(active){Text("${(progress*100).toInt()}%",color=cyan,fontSize=22.sp,fontWeight=FontWeight.Black);LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth(),color=green)}
+  Text(status,color=if(active)green else muted,fontSize=9.sp)
+  if(samples.isNotEmpty()){
+   Canvas(Modifier.fillMaxWidth().height(95.dp)){val max=(samples.mapNotNull{it.ms}.maxOrNull()?:10L).coerceAtLeast(10L).toFloat()*1.2f;val dx=size.width/(samples.size.coerceAtLeast(2)-1);samples.forEachIndexed{i,v->v.ms?.let{ms->val p=androidx.compose.ui.geometry.Offset(i*dx,size.height-ms/max*size.height);drawCircle(cyan,3.dp.toPx(),p);if(i>0)samples[i-1].ms?.let{prev->drawLine(green,androidx.compose.ui.geometry.Offset((i-1)*dx,size.height-prev/max*size.height),p,2.dp.toPx())}}}}
+   Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){Metric("AVG",report?.avg?.toString()?:good.average().toLong().toString(),"ms",cyan,Modifier.weight(1f));Metric("JITTER",report?.jitter?.toString()?: "--","ms",amber,Modifier.weight(1f));Metric("LOSS",report?.let{(it.sent-it.received)*100/it.sent}?:lost*100/samples.size,"% ",if(lost==0)green else amber,Modifier.weight(1f))}
+   if(report!=null){Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){Metric("MIN",report.min?.toString()?: "--","ms",green,Modifier.weight(1f));Metric("MAX",report.max?.toString()?: "--","ms",amber,Modifier.weight(1f));Metric("REPLY","${report.received}/${report.sent}","",cyan,Modifier.weight(1f))};Text(verdict,color=color,fontWeight=FontWeight.Black,fontSize=13.sp);Text("Metode: ${report.mode}. Jika ICMP tidak tersedia, tes memakai TCP connect port 443; hasilnya bukan ping ICMP murni.",color=muted,fontSize=9.sp)}
+  } else Text("Grafik latency akan muncul selama monitor berjalan.",color=muted,fontSize=10.sp)
+  Button(start,enabled=!active,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=green,contentColor=Color(0xFF04101B))){Text(if(report==null)"MULAI MONITOR" else "MONITOR ULANG",fontWeight=FontWeight.Bold)}
+ }
+}
 
 @Composable
 private fun AdvancedPingPanel(
