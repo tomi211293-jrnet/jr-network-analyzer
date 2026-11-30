@@ -740,12 +740,12 @@ private fun AnalyzerScreen() {
             fullTestError = null
             fullTestLog = emptyList()
             fullTestDone = false
-            speedResult = null; lanResult = null; radarLanHosts = emptyList(); pingSummary = null; traceHops = emptyList(); qReport = null; qSamples = emptyList()
+            speedResult = null; lanResult = null; radarLanHosts = emptyList(); pingSummary = null; traceHops = emptyList(); qReport = null; qSamples = emptyList(); youtubeResult = null
             val failures = mutableListOf<String>()
             suspend fun runStep(label: String, fraction: Float, action: suspend () -> Unit) {
                 fullTestStage = label
                 fullTestLastActivity = SystemClock.elapsedRealtime()
-                fullTestProgress = (fraction - 1f / 6f).coerceAtLeast(0f)
+                fullTestProgress = (fraction - 1f / 8f).coerceAtLeast(0f)
                 fullTestLog = (fullTestLog + "> " + label).takeLast(8)
                 try {
                     action()
@@ -757,7 +757,7 @@ private fun AnalyzerScreen() {
                 }
                 fullTestProgress = fraction
             }
-            runStep("01/06 // NETWORK & DNS", 1f/6f) {
+            runStep("01/08 // NETWORK & DNS", 1f/8f) {
                 report = runNetworkDiagnostics(context) {
                     fullTestStage = "01/06 // " + it
                     fullTestLastActivity = SystemClock.elapsedRealtime()
@@ -767,61 +767,77 @@ private fun AnalyzerScreen() {
                         it.contains("DNS") -> 0.14f
                         else -> 0.02f
                     }
-                    fullTestProgress = stageProgress / 6f
+                    fullTestProgress = stageProgress / 8f
                 }
             }
-            runStep("02/06 // PING & LATENCY", 2f/6f) {
+            runStep("02/08 // PING & LATENCY", 2f/8f) {
                 pingSummary = runAdvancedPing(pingTarget) { n, current ->
                     fullTestStage = "02/06 // " + current
                     fullTestLastActivity = SystemClock.elapsedRealtime()
-                    fullTestProgress = (1f + n.coerceIn(0, 5) / 5f) / 6f
+                    fullTestProgress = (1f + n.coerceIn(0, 5) / 5f) / 8f
                 }
             }
-            runStep("03/06 // TRACEROUTE", 3f/6f) {
+            runStep("03/08 // TRACEROUTE", 3f/8f) {
                 traceHops = runTraceRoute(pingTarget) { n, current ->
                     fullTestStage = "03/06 // " + current
                     fullTestLastActivity = SystemClock.elapsedRealtime()
-                    fullTestProgress = (2f + n.coerceIn(0, 10) / 10f) / 6f
+                    fullTestProgress = (2f + n.coerceIn(0, 10) / 10f) / 8f
                 }
             }
-            runStep("04/06 // DOWNLOAD & UPLOAD", 4f/6f) {
+            runStep("04/08 // DOWNLOAD & UPLOAD", 4f/8f) {
                 speedResult = runSpeedTest { current, p, mbps ->
                     fullTestStage = "04/06 // " + current
                     fullTestLastActivity = SystemClock.elapsedRealtime()
-                    fullTestProgress = (3f + p.coerceIn(0f, 1f)) / 6f
+                    fullTestProgress = (3f + p.coerceIn(0f, 1f)) / 8f
                     speedProgress = 0.5f + p * 0.5f
                     liveSpeed = mbps
                 }
                 speedProgress = 1f
             }
-            runStep("05/06 // LAN DEVICE SCAN", 5f/6f) {
+            runStep("05/08 // LAN DEVICE SCAN", 5f/8f) {
                 lanResult = runLanScan(context, { done, total, current ->
                     fullTestStage = "05/06 // " + current
                     fullTestLastActivity = SystemClock.elapsedRealtime()
                     val scanProgress = if (total > 0) done.toFloat() / total else 0f
-                    fullTestProgress = (4f + scanProgress.coerceIn(0f, 1f)) / 6f
+                    fullTestProgress = (4f + scanProgress.coerceIn(0f, 1f)) / 8f
                     lanProgress = scanProgress
                 }, { host -> radarLanHosts = (radarLanHosts.filterNot { it.ip == host.ip } + host) })
                 lanProgress = 1f
             }
-            runStep("06/06 // NETWORK QUALITY 30 SEC", 1f) {
+            runStep("06/08 // NETWORK QUALITY 30 SEC", 6f/8f) {
                 qReport = monitorQuality(30) { n, sample ->
                     qSamples = qSamples + sample
                     qProgress = n / 30f
                     qStatus = "MONITORING // " + n + "/30"
                     fullTestLastActivity = SystemClock.elapsedRealtime()
-                    fullTestProgress = (5f + n.coerceIn(0, 30) / 30f) / 6f
+                    fullTestProgress = (5f + n.coerceIn(0, 30) / 30f) / 8f
                 }
                 qStatus = "COMPLETE // " + (qReport?.received ?: 0) + "/30 REPLY"
                 qProgress = 1f
             }
+            runStep("07/08 // YOUTUBE STREAMING 360p / 720p / 1080p", 7f/8f) {
+                youtubeResult = runYoutubeStreamingTest { current, p, mbps ->
+                    fullTestStage = "07/08 // " + current
+                    fullTestLastActivity = SystemClock.elapsedRealtime()
+                    youtubeStage = current
+                    youtubeProgress = p
+                    youtubeLiveMbps = mbps
+                    fullTestProgress = (6f + p.coerceIn(0f, 1f)) / 8f
+                }
+                youtubeResult?.let { saveYoutubeHistory(context, it, testSsid) }
+                youtubeProgress = 1f
+                youtubeStage = "TEST COMPLETE // ESTIMASI SIAP STREAMING"
+            }
+            fullTestStage = "08/08 // FINAL ANALYSIS & REPORT"
+            fullTestProgress = 0.98f
+            fullTestLastActivity = SystemClock.elapsedRealtime()
             fullTestError = failures.takeIf { it.isNotEmpty() }?.joinToString("\n")
             fullTestDone = true
             fullTestStage = if (failures.isEmpty()) "SCAN COMPLETE // REPORT GENERATED" else "SCAN COMPLETE // SOME TESTS NEED ATTENTION"
             fullTestLog = (fullTestLog + if (failures.isEmpty()) "[SYSTEM] ALL MODULES COMPLETE" else "[SYSTEM] " + failures.size + " MODULE(S) NEED REVIEW").takeLast(8)
             fullTestProgress = 1f
             // Save a compact, timestamped summary locally for the History tab.
-            saveTestHistory(context, report, pingSummary, speedResult, lanResult, qReport, fullTestError, testSsid)
+            saveTestHistory(context, report, pingSummary, speedResult, lanResult, qReport, youtubeResult, fullTestError, testSsid)
             fullTestRunning = false
         }
     }
@@ -852,7 +868,7 @@ private fun AnalyzerScreen() {
                         when (tab) {
                             0 -> {
                                 item { CyberScanPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestLog, fullTestError, fullTestLastActivity, radarLanHosts) { if (!fullTestRunning) { testSsid = readWifiSsid(context); wifiSsid = testSsid; fullTestRunning = true } } }
-                                if (fullTestDone) item { FullTestReportPanel(report, pingSummary, speedResult, lanResult, qReport, traceHops, fullTestError) }
+                                if (fullTestDone) item { FullTestReportPanel(report, pingSummary, speedResult, lanResult, qReport, youtubeResult, traceHops, fullTestError) }
                                 item { NetworkCard(report, wifiSsid) }
                                 item { DiagnosisPanel(report, speedResult) }
                                 item { Section("QUICK TOOLS", "Pilih modul untuk membuka pengujian") }
@@ -1030,7 +1046,7 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
 }
 
 @Composable
-private fun FullTestReportPanel(report: NetworkSnapshot?, ping: PingSummary?, speed: SpeedTestResult?, lan: LanScanResult?, quality: QReport?, hops: List<TraceHop>, errors: String?) {
+private fun FullTestReportPanel(report: NetworkSnapshot?, ping: PingSummary?, speed: SpeedTestResult?, lan: LanScanResult?, quality: QReport?, youtube: YoutubeTestResult?, hops: List<TraceHop>, errors: String?) {
     val good = green
     val warning = amber
     fun pingGrade(ms: Long?): String = when { ms == null -> "BELUM TERUKUR"; ms < 20 -> "SANGAT BAIK"; ms < 50 -> "BAIK"; ms < 100 -> "CUKUP"; else -> "TINGGI" }
@@ -1066,6 +1082,7 @@ private fun FullTestReportPanel(report: NetworkSnapshot?, ping: PingSummary?, sp
         ResultRow("Gaming & real-time", if (quality == null) "Monitor kualitas belum selesai" else "Ping rata-rata " + (quality.avg?.toString() ?: "--") + " ms • jitter " + (quality.jitter?.toString() ?: "--") + " ms • loss " + (qLoss ?: 100) + "%", when { gameOk -> "SANGAT BAIK"; gameWarn -> "CUKUP"; else -> "PERIKSA" }, gameOk)
         ResultRow("Kecepatan internet", if (speed == null) "Speed test belum berhasil" else "Download " + String.format(java.util.Locale.US, "%.2f", speed.downloadMbps) + " Mbps • Upload " + String.format(java.util.Locale.US, "%.2f", speed.uploadMbps) + " Mbps", if (speed != null) "TERUKUR" else "GAGAL", speed != null)
         ResultRow("Perangkat LAN", if (lan == null) "Pemindaian LAN belum berhasil" else lan.respondingCount.toString() + " host membuka port uji TCP di " + lan.subnet + "; gateway route ditampilkan terpisah", if (lan != null) "SCAN SELESAI" else "PERIKSA", lan != null)
+        ResultRow("Estimasi streaming video", if (youtube == null) "Tes streaming tidak berhasil; lihat catatan pemeriksaan" else "360p " + youtube.levels.getOrNull(0)?.score + "% • 720p " + youtube.levels.getOrNull(1)?.score + "% • 1080p " + youtube.levels.getOrNull(2)?.score + "% • " + youtube.stability, if (youtube != null) "TERUKUR" else "TIDAK TERSEDIA", youtube != null)
         if (ping != null) Text("Ping target " + ping.target + ": " + pingGrade(ping.avgMs) + " (" + (ping.avgMs?.toString() ?: "--") + " ms), loss " + ((ping.sent-ping.received)*100/ping.sent.coerceAtLeast(1)) + "%.", color = muted, fontSize = 9.sp)
         if (errors != null) Text("CATATAN PEMERIKSAAN:\n" + errors, color = warning, fontSize = 9.sp)
         Text("Catatan: status gaming memakai tes 30 detik ke 1.1.1.1, bukan server game tertentu. Kecepatan dinilai sebagai hasil ukur, bukan dibandingkan paket ISP karena batas paket belum diatur. 'Jalur terpantau' bukan jaminan keamanan jaringan.", color = muted, fontSize = 9.sp)
@@ -1280,7 +1297,7 @@ private fun DiagnosisPanel(report: NetworkSnapshot?, speed: SpeedTestResult?) {
     }
 }
 
-private fun saveTestHistory(context: Context, report: NetworkSnapshot?, ping: PingSummary?, speed: SpeedTestResult?, lan: LanScanResult?, quality: QReport?, errors: String?, ssid: String) {
+private fun saveTestHistory(context: Context, report: NetworkSnapshot?, ping: PingSummary?, speed: SpeedTestResult?, lan: LanScanResult?, quality: QReport?, youtube: YoutubeTestResult?, errors: String?, ssid: String) {
     val prefs = context.getSharedPreferences("jr_network_analyzer", Context.MODE_PRIVATE)
     val old = try { org.json.JSONArray(prefs.getString("history", "[]") ?: "[]") } catch (_: Exception) { org.json.JSONArray() }
     val entry = org.json.JSONObject()
@@ -1293,6 +1310,11 @@ private fun saveTestHistory(context: Context, report: NetworkSnapshot?, ping: Pi
         .put("up", speed?.let { String.format(java.util.Locale.US, "%.2f", it.uploadMbps) } ?: "--")
         .put("hosts", lan?.respondingCount?.toString() ?: "--")
         .put("quality", quality?.avg?.toString() ?: "--")
+        .put("yt360", youtube?.levels?.getOrNull(0)?.score ?: -1)
+        .put("yt720", youtube?.levels?.getOrNull(1)?.score ?: -1)
+        .put("yt1080", youtube?.levels?.getOrNull(2)?.score ?: -1)
+        .put("ytOverall", youtube?.overallScore ?: -1)
+        .put("ytStability", youtube?.stability ?: "TIDAK TERSEDIA")
         .put("status", if (errors.isNullOrBlank()) "SELESAI" else "SEBAGIAN TES GAGAL")
     val updated = org.json.JSONArray().put(entry)
     for (i in 0 until minOf(old.length(), 19)) updated.put(old.getJSONObject(i))
@@ -1380,6 +1402,11 @@ private fun HistoryPanel(records: List<org.json.JSONObject>) {
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("PING AVG", item.optString("ping"), "ms", cyan, Modifier.weight(1f)); Metric("LOSS", item.optString("loss"), "%", amber, Modifier.weight(1f)); Metric("DOWN", item.optString("down"), "Mbps", green, Modifier.weight(1f)) }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("UPLOAD", item.optString("up"), "Mbps", cyan, Modifier.weight(1f)); Metric("LAN HOST", item.optString("hosts"), "", green, Modifier.weight(1f)); Metric("QUALITY AVG", item.optString("quality"), "ms", amber, Modifier.weight(1f)) }
+                    if (item.optInt("ytOverall", -1) >= 0) {
+                        Text("ESTIMASI STREAMING VIDEO", color = cyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("360p", item.optString("yt360"), "%", green, Modifier.weight(1f)); Metric("720p", item.optString("yt720"), "%", cyan, Modifier.weight(1f)); Metric("1080p", item.optString("yt1080"), "%", amber, Modifier.weight(1f)) }
+                        Text("Skor keseluruhan ${item.optString("ytOverall")}% • ${item.optString("ytStability")}", color = muted, fontSize = 9.sp)
+                    }
                 }
             }
         }
