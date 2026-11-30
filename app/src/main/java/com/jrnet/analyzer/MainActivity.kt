@@ -417,6 +417,10 @@ private fun AnalyzerScreen() {
     var qStatus by remember { mutableStateOf("READY // MONITOR IDLE") }
     var qSamples by remember { mutableStateOf<List<QSample>>(emptyList()) }
     var qReport by remember { mutableStateOf<QReport?>(null) }
+    var fullTestRunning by remember { mutableStateOf(false) }
+    var fullTestProgress by remember { mutableFloatStateOf(0f) }
+    var fullTestStage by remember { mutableStateOf("READY // ONE-TAP TEST") }
+    var fullTestError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(scanning) {
         if (scanning) {
@@ -504,6 +508,48 @@ private fun AnalyzerScreen() {
         }
     }
 
+    LaunchedEffect(fullTestRunning) {
+        if (fullTestRunning) {
+            fullTestProgress = 0f
+            fullTestError = null
+            speedResult = null; lanResult = null; pingSummary = null; traceHops = emptyList(); qReport = null; qSamples = emptyList()
+            try {
+                fullTestStage = "01/06 // NETWORK & DNS DIAGNOSTICS"
+                report = runNetworkDiagnostics(context) { fullTestStage = "01/06 // $it" }
+                fullTestProgress = 1f / 6f
+
+                fullTestStage = "02/06 // PING & LATENCY"
+                pingSummary = runAdvancedPing(pingTarget) { _, s -> fullTestStage = "02/06 // $s" }
+                fullTestProgress = 2f / 6f
+
+                fullTestStage = "03/06 // TRACEROUTE"
+                traceHops = runTraceRoute(pingTarget) { _, s -> fullTestStage = "03/06 // $s" }
+                fullTestProgress = 3f / 6f
+
+                fullTestStage = "04/06 // DOWNLOAD & UPLOAD"
+                speedResult = runSpeedTest { s, p, mbps -> fullTestStage = "04/06 // $s"; speedProgress = 0.5f + p * 0.5f; liveSpeed = mbps }
+                speedProgress = 1f
+                fullTestProgress = 4f / 6f
+
+                fullTestStage = "05/06 // LAN DEVICE SCAN"
+                lanResult = runLanScan(context) { done, total, s -> fullTestStage = "05/06 // $s"; lanProgress = if(total>0) done.toFloat()/total else 0f }
+                lanProgress = 1f
+                fullTestProgress = 5f / 6f
+
+                fullTestStage = "06/06 // NETWORK QUALITY 30 SEC"
+                qReport = monitorQuality(30) { n, v -> qSamples = qSamples + v; qProgress = n / 30f; qStatus = "MONITORING // $n/30" }
+                qStatus = "COMPLETE // ${qReport?.received}/30 REPLY"
+                qProgress = 1f
+                fullTestProgress = 1f
+                fullTestStage = "FULL TEST COMPLETE // REPORT READY"
+            } catch (e: Exception) {
+                fullTestError = e.message ?: e.javaClass.simpleName
+                fullTestStage = "TEST STOPPED // CHECK FAILED STEP"
+            }
+            fullTestRunning = false
+        }
+    }
+
     LaunchedEffect(qActive) {
       if(qActive) { qSamples=emptyList(); qReport=null; qProgress=0f
         try { qReport=monitorQuality(qDuration) { n,v -> qSamples=qSamples+v; qProgress=n.toFloat()/qDuration; qStatus="MONITORING // $n/$qDuration" }
@@ -527,6 +573,7 @@ private fun AnalyzerScreen() {
                 Column(Modifier.weight(1f).fillMaxWidth()) {
                     androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item { Header() }
+                        item { OneTapTestPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestError) { if (!fullTestRunning) fullTestRunning = true } }
                         item { NetworkCard(report) }
                         item { ScanPanel(scanning, progress, stage) { if (!scanning) scanning = true } }
                         report?.let { live -> item { ResultsPreview(live) } }
@@ -546,6 +593,26 @@ private fun AnalyzerScreen() {
     }
 }
 
+
+@Composable
+private fun OneTapTestPanel(active:Boolean, progress:Float, stage:String, error:String?, start:()->Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Brush.verticalGradient(listOf(Color(0xFF102B35), Color(0xFF091522)))).border(1.dp, green.copy(alpha=.4f), RoundedCornerShape(20.dp)).padding(16.dp), verticalArrangement=Arrangement.spacedBy(9.dp)) {
+        Text("ONE-TAP FULL NETWORK TEST", color=green, fontSize=12.sp, fontWeight=FontWeight.Black, letterSpacing=1.sp)
+        Text("Jalankan semua pemeriksaan otomatis dalam satu kali klik.", color=muted, fontSize=10.sp)
+        if(active) {
+            Text("${(progress*100).toInt()}%", color=cyan, fontSize=27.sp, fontWeight=FontWeight.Black)
+            LinearProgressIndicator(progress={progress}, modifier=Modifier.fillMaxWidth(), color=green)
+            Text(stage, color=green, fontSize=10.sp)
+        } else {
+            Text(stage, color=if(error!=null) amber else muted, fontSize=10.sp)
+            if(error!=null) Text("Detail: $error. Tahap berikutnya belum dijalankan.", color=amber, fontSize=10.sp)
+            Button(start, modifier=Modifier.fillMaxWidth().height(52.dp), colors=ButtonDefaults.buttonColors(containerColor=green, contentColor=Color(0xFF04101B))) {
+                Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text("MULAI TES KESELURUHAN", fontWeight=FontWeight.Black)
+            }
+        }
+        Text("Urutan: koneksi/DNS → ping → traceroute → speed test → LAN scan → monitor kualitas 30 detik. Speed test memakai sekitar 15 MB data.", color=muted, fontSize=9.sp)
+    }
+}
 
 @Composable
 private fun SpeedTestPanel(active: Boolean, progress: Float, stage: String, liveMbps: Double, result: SpeedTestResult?, start: () -> Unit) {
