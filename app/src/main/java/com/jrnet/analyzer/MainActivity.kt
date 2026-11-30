@@ -1276,7 +1276,9 @@ private fun NetworkCard(report: NetworkSnapshot?, ssid: String) {
             Column(horizontalAlignment = Alignment.End) { Text("LOCAL IP", color = muted, fontSize = 10.sp); Text(report?.localIp ?: "--", color = cyan, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(8.dp))
-        Text("Wi-Fi: $ssid", color = cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)\n        Spacer(Modifier.height(4.dp))\n        Text("Gateway: ${report?.gateway ?: "--"}", color = muted, fontSize = 10.sp)
+        Text("Wi-Fi: $ssid", color = cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        Text("Gateway: ${report?.gateway ?: "--"}", color = muted, fontSize = 10.sp)
     }
 }
 
