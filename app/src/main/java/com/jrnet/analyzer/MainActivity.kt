@@ -147,7 +147,7 @@ private suspend fun runNetworkDiagnostics(context: Context, onStage: (String) ->
 
 
 
-private data class LanHost(val ip: String, val label: String, val openPorts: String)
+private data class LanHost(val ip: String, val label: String, val openPorts: String, val detection: String)
 private data class LanScanResult(val subnet: String, val scanned: Int, val hosts: List<LanHost>, val note: String)
 
 private fun ipv4ToLong(address: Inet4Address): Long =
@@ -158,10 +158,15 @@ private fun longToIpv4(value: Long): String =
 
 private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) -> Unit): LanScanResult = withContext(Dispatchers.IO) {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    val network = cm.activeNetwork ?: throw IllegalStateException("Tidak ada jaringan aktif")
-    val props = cm.getLinkProperties(network) ?: throw IllegalStateException("Informasi jaringan tidak tersedia")
+    // Prefer the real Wi-Fi/Ethernet link instead of a VPN's virtual subnet.
+    val scanNetwork = cm.allNetworks.firstOrNull {
+        cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    } ?: cm.allNetworks.firstOrNull {
+        cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+    } ?: cm.activeNetwork ?: throw IllegalStateException("Tidak ada jaringan aktif")
+    val props = cm.getLinkProperties(scanNetwork) ?: throw IllegalStateException("Informasi jaringan lokal tidak tersedia")
     val link = props.linkAddresses.firstOrNull { it.address is Inet4Address }
-        ?: throw IllegalStateException("IPv4 tidak ditemukan. Hubungkan HP ke Wi-Fi terlebih dahulu.")
+        ?: throw IllegalStateException("IPv4 tidak ditemukan. Hubungkan HP ke Wi-Fi atau LAN terlebih dahulu.")
     val local = link.address as Inet4Address
     val prefix = link.prefixLength
     if (prefix !in 16..30) throw IllegalStateException("Prefix jaringan /$prefix tidak didukung")
@@ -171,31 +176,59 @@ private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) 
     val broadcast = networkAddress or (mask xor 0xffffffffL)
     val totalHosts = (broadcast - networkAddress - 1).coerceAtLeast(0L)
     val maxHosts = 512L
-    val first = if (totalHosts > maxHosts) (ipValue - 256).coerceAtLeast(networkAddress + 1) else networkAddress + 1
-    val last = if (totalHosts > maxHosts) (first + maxHosts - 1).coerceAtMost(broadcast - 1) else broadcast - 1
-    val addresses = (first..last).filter { it != ipValue }
+    val first: Long
+    val last: Long
+    if (totalHosts > maxHosts) {
+        val tentativeFirst = (ipValue - maxHosts / 2).coerceAtLeast(networkAddress + 1)
+        last = (tentativeFirst + maxHosts - 1).coerceAtMost(broadcast - 1)
+        first = (last - maxHosts + 1).coerceAtLeast(networkAddress + 1)
+    } else {
+        first = networkAddress + 1
+        last = broadcast - 1
+    }
+    val addresses = if (last >= first) (first..last).filter { it != ipValue } else emptyList()
     val gateway = props.routes.firstOrNull { it.isDefaultRoute }?.gateway?.hostAddress
     val found = java.util.Collections.synchronizedList(mutableListOf<LanHost>())
     val completed = java.util.concurrent.atomic.AtomicInteger(0)
     val semaphore = Semaphore(24)
-    onProgress(0, addresses.size, "INITIALIZING LAN SCAN")
+    val commonPorts = listOf(80, 443, 22, 8080, 8291, 8728)
+    onProgress(0, addresses.size, "INITIALIZING LAN SCAN // " + longToIpv4(networkAddress) + "/" + prefix)
     coroutineScope {
         addresses.map { value ->
             async {
                 semaphore.withPermit {
                     val ip = longToIpv4(value)
+                    var reachable = false
+                    try { reachable = InetAddress.getByName(ip).isReachable(250) } catch (_: Exception) { }
+                    // Probe common TCP ports even when reachability responds; this avoids hiding open services.
                     val open = mutableListOf<Int>()
-                    var responsive = false
-                    try { responsive = InetAddress.getByName(ip).isReachable(280) } catch (_: Exception) { }
-                    if (!responsive) {
-                        for (port in listOf(80, 443, 22, 8080, 8291, 8728)) {
-                            try {
-                                Socket().use { socket -> socket.connect(InetSocketAddress(ip, port), 160); open.add(port); responsive = true }
-                            } catch (_: Exception) { }
-                        }
+                    for (port in commonPorts) {
+                        try {
+                            Socket().use { socket ->
+                                socket.connect(InetSocketAddress(ip, port), 180)
+                                open.add(port)
+                            }
+                        } catch (_: Exception) { }
                     }
-                    if (responsive) found.add(LanHost(ip, if (ip == gateway) "GATEWAY / ROUTER" else "ACTIVE HOST",
-                        if (open.isEmpty()) "Port terbuka: tidak diketahui" else "Port terbuka: " + open.joinToString(", ")))
+                    val tcpResponded = open.isNotEmpty()
+                    if (reachable || tcpResponded) {
+                        val evidence = when {
+                            reachable && tcpResponded -> "Reachability + TCP"
+                            reachable -> "Android reachability"
+                            else -> "TCP response"
+                        }
+                        val portText = if (open.isEmpty()) {
+                            "Port umum tidak terdeteksi; bukan berarti semua port tertutup"
+                        } else {
+                            "TCP terbuka: " + open.joinToString(", ")
+                        }
+                        found.add(LanHost(
+                            ip,
+                            if (ip == gateway) "DEFAULT GATEWAY" else "HOST MERESPONS",
+                            portText,
+                            evidence
+                        ))
+                    }
                     val done = completed.incrementAndGet()
                     onProgress(done, addresses.size, "SCANNING $ip")
                 }
@@ -203,11 +236,17 @@ private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) 
         }.awaitAll()
     }
     val hosts = found.distinctBy { it.ip }.sortedBy { ipv4ToLong(InetAddress.getByName(it.ip) as Inet4Address) }
-    LanScanResult(longToIpv4(networkAddress) + "/" + prefix, addresses.size, hosts,
-        if (totalHosts > maxHosts) "Jaringan lebih besar dari /23; pemindaian dibatasi hingga 512 alamat di sekitar HP." else
-            "Pemindaian memakai Android reachability dan koneksi TCP ke port umum. Perangkat yang memblokir kedua metode bisa tidak terdeteksi.")
+    LanScanResult(
+        longToIpv4(networkAddress) + "/" + prefix,
+        addresses.size,
+        hosts,
+        if (totalHosts > maxHosts) {
+            "Subnet lebih besar dari 512 host; pemindaian dibatasi maksimal 512 alamat di sekitar IP HP. Host yang memblokir reachability dan tidak membuka port umum bisa tidak terdeteksi."
+        } else {
+            "Deteksi berdasarkan Android reachability dan respons TCP pada port umum. Nama perangkat dan MAC tidak selalu tersedia di Android; perangkat yang memblokir probe dapat tidak terdeteksi."
+        }
+    )
 }
-
 
 private data class PingSummary(
     val target: String,
@@ -670,10 +709,10 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
     val pulse by transition.animateFloat(initialValue = 0.35f, targetValue = 1f, animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse), label = "pulse")
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF030A08)).border(1.dp, green.copy(alpha = .55f), RoundedCornerShape(20.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Terminal, null, tint = green)
+            Icon(Icons.Default.Radar, null, tint = green)
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                Text("JR NET // CYBER TERMINAL", color = green, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.1.sp)
+                Text("JR NETWORK ANALYZER", color = green, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.1.sp)
                 Text("AUTOMATED NETWORK DIAGNOSTICS", color = Color(0xFF68A98A), fontSize = 8.sp)
             }
             Text(if (active) "● LIVE" else "● READY", color = if (active) green.copy(alpha = pulse) else muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
@@ -726,18 +765,10 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
             Box(Modifier.fillMaxWidth(progress.coerceIn(0f,1f)).fillMaxHeight().background(green))
         }
         Text(if (active) "SCANNING " + (progress*100).toInt() + "%  //  " + stage else stage, color = green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF07140F)).padding(11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text("root@jr-analyzer:~# ./full_scan --all", color = Color(0xFF8BE8B5), fontSize = 9.sp)
-            if (logs.isEmpty()) Text("SYSTEM READY. WAITING FOR SCAN COMMAND...", color = Color(0xFF4D8D6B), fontSize = 9.sp)
-            logs.takeLast(7).forEach { line ->
-                Text(line, color = if (line.startsWith("[FAIL]")) amber else if (line.startsWith("[OK]") || line.startsWith("[SYSTEM]")) green else Color(0xFF80BFA0), fontSize = 9.sp)
-            }
-            if (active) Text("▌", color = green.copy(alpha = pulse), fontSize = 12.sp, fontWeight = FontWeight.Black)
-        }
         if (!active) {
             if (error != null) Text("PERLU DIPERIKSA:\n" + error, color = amber, fontSize = 9.sp)
             Button(start, modifier = Modifier.fillMaxWidth().height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = green, contentColor = Color(0xFF031009))) {
-                Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text(if (logs.isEmpty()) "MULAI CYBER SCAN" else "SCAN ULANG SEMUA", fontWeight = FontWeight.Black, letterSpacing = .7.sp)
+                Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text(if (logs.isEmpty()) "MULAI ANALISIS" else "ANALISIS ULANG", fontWeight = FontWeight.Black, letterSpacing = .7.sp)
             }
         } else {
             Text("MODULE EXECUTION IN PROGRESS // PLEASE WAIT", color = Color(0xFF68A98A), fontSize = 8.sp)
@@ -923,7 +954,8 @@ private fun LanScannerPanel(active: Boolean, progress: Float, stage: String, res
                         Spacer(Modifier.width(9.dp))
                         Column(Modifier.weight(1f)) {
                             Text(host.ip, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Text(host.label + " • " + host.openPorts, color = muted, fontSize = 9.sp)
+                            Text(host.label + " • " + host.detection, color = cyan, fontSize = 9.sp)
+                            Text(host.openPorts, color = muted, fontSize = 9.sp)
                         }
                         Icon(Icons.Default.Circle, null, tint = green, modifier = Modifier.size(7.dp))
                     }
