@@ -23,6 +23,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -757,6 +759,7 @@ private fun AnalyzerScreen() {
 @Composable
 private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs: List<String>, error: String?, lastActivityAt: Long, lanHosts: List<LanHost>, start: () -> Unit) {
     val transition = rememberInfiniteTransition(label = "cyber-pulse")
+    var selectedRadarHost by remember { mutableStateOf<LanHost?>(null) }
     var radarAngle by remember { mutableFloatStateOf(0f) }
     val latestActivityAt by rememberUpdatedState(lastActivityAt)
     LaunchedEffect(active) {
@@ -786,7 +789,20 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
         }
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Box(Modifier.size(218.dp).clip(CircleShape).background(Color(0xFF061A20)).border(1.dp, green.copy(alpha = .65f), CircleShape), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.fillMaxSize().padding(5.dp)) {
+                Canvas(Modifier.fillMaxSize().padding(5.dp).pointerInput(lanHosts) {
+                    detectTapGestures { tap ->
+                        val cX = size.width / 2f; val cY = size.height / 2f; val radius = minOf(size.width, size.height) / 2f
+                        val hit = lanHosts.map { host ->
+                            val octets = host.ip.split(".").mapNotNull { it.toIntOrNull() }
+                            val seed = octets.fold(0) { acc, part -> (acc * 31 + part) and 0x7fffffff }
+                            val angle = ((seed % 360) * kotlin.math.PI / 180.0).toFloat()
+                            val distance = radius * (0.24f + ((seed / 360) % 58) / 100f)
+                            val px = cX + kotlin.math.cos(angle) * distance; val py = cY + kotlin.math.sin(angle) * distance
+                            host to kotlin.math.hypot(tap.x-px, tap.y-py)
+                        }.minByOrNull { it.second }
+                        if (hit != null && hit.second < 28.dp.toPx()) selectedRadarHost = hit.first
+                    }
+                }) {
                     val c = center
                     val r = size.minDimension / 2f
                     drawCircle(Color(0xFF0A302A), radius = r)
@@ -836,6 +852,19 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
                     }
                 }
             }
+        }
+        selectedRadarHost?.let { host ->
+            AlertDialog(onDismissRequest = { selectedRadarHost = null },
+                containerColor = card,
+                title = { Text(if (host.isGateway) "GATEWAY DETAILS" else "DEVICE DETAILS", color = if (host.isGateway) amber else green, fontWeight = FontWeight.Bold) },
+                text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("IP ADDRESS  ${host.ip}", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("LABEL  ${host.label}", color = cyan)
+                    Text("STATUS  ${if (host.responded) "RESPONDING" else "ADDRESS KNOWN / NO RESPONSE"}", color = if (host.responded) green else amber)
+                    Text("DETECTION  ${host.detection}", color = muted)
+                    Text("PORTS  ${host.openPorts}", color = muted)
+                } },
+                confirmButton = { TextButton(onClick = { selectedRadarHost = null }) { Text("TUTUP", color = cyan) } })
         }
         Text("JR RADAR // " + if (active) "LIVE SWEEP • SYNCED TO SCAN ACTIVITY" else "STANDBY // READY TO ANALYZE", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = Color(0xFF68A98A), fontSize = 8.sp, letterSpacing = 1.0.sp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
