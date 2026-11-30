@@ -6,6 +6,12 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.LinkProperties
+import android.net.wifi.WifiManager
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -52,6 +58,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { AnalyzerScreen() }
     }
+}
+
+
+private fun readWifiSsid(context: Context): String {
+    if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return "SSID tidak tersedia"
+    return try {
+        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val raw = wifi.connectionInfo?.ssid?.trim('"')?.trim()
+        if (raw.isNullOrBlank() || raw == "<unknown ssid>" || raw == "0x") "SSID tidak tersedia" else raw
+    } catch (_: Exception) { "SSID tidak tersedia" }
 }
 
 private val night = Color(0xFF060B14)
@@ -498,6 +514,16 @@ private suspend fun monitorQuality(duration: Int, tick: (Int,QSample)->Unit): QR
 @Composable
 private fun AnalyzerScreen() {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var wifiSsid by remember { mutableStateOf(readWifiSsid(context)) }
+    var testSsid by remember { mutableStateOf("SSID tidak tersedia") }
+    val ssidPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        wifiSsid = if (granted) readWifiSsid(context) else "SSID tidak tersedia"
+    }
+    LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            ssidPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        } else wifiSsid = readWifiSsid(context)
+    }
     var scanning by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var stage by remember { mutableStateOf("SYSTEM READY // MENUNGGU PERINTAH") }
@@ -709,7 +735,7 @@ private fun AnalyzerScreen() {
             fullTestLog = (fullTestLog + if (failures.isEmpty()) "[SYSTEM] ALL MODULES COMPLETE" else "[SYSTEM] " + failures.size + " MODULE(S) NEED REVIEW").takeLast(8)
             fullTestProgress = 1f
             // Save a compact, timestamped summary locally for the History tab.
-            saveTestHistory(context, report, pingSummary, speedResult, lanResult, qReport, fullTestError)
+            saveTestHistory(context, report, pingSummary, speedResult, lanResult, qReport, fullTestError, testSsid)
             fullTestRunning = false
         }
     }
@@ -739,9 +765,9 @@ private fun AnalyzerScreen() {
                         item { Header() }
                         when (tab) {
                             0 -> {
-                                item { CyberScanPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestLog, fullTestError, fullTestLastActivity, radarLanHosts) { if (!fullTestRunning) fullTestRunning = true } }
+                                item { CyberScanPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestLog, fullTestError, fullTestLastActivity, radarLanHosts) { if (!fullTestRunning) { testSsid = readWifiSsid(context); wifiSsid = testSsid; fullTestRunning = true } } }
                                 if (fullTestDone) item { FullTestReportPanel(report, pingSummary, speedResult, lanResult, qReport, traceHops, fullTestError) }
-                                item { NetworkCard(report) }
+                                item { NetworkCard(report, wifiSsid) }
                                 item { DiagnosisPanel(report, speedResult) }
                                 item { Section("QUICK TOOLS", "Pilih modul untuk membuka pengujian") }
                                 item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("PING", "Latency & loss", Icons.Default.NetworkPing, Modifier.weight(1f)) { tab = 1 }; ToolTile("SPEED", "Download / upload", Icons.Default.Speed, Modifier.weight(1f)) { tab = 2 } }
@@ -1164,12 +1190,13 @@ private fun DiagnosisPanel(report: NetworkSnapshot?, speed: SpeedTestResult?) {
     }
 }
 
-private fun saveTestHistory(context: Context, report: NetworkSnapshot?, ping: PingSummary?, speed: SpeedTestResult?, lan: LanScanResult?, quality: QReport?, errors: String?) {
+private fun saveTestHistory(context: Context, report: NetworkSnapshot?, ping: PingSummary?, speed: SpeedTestResult?, lan: LanScanResult?, quality: QReport?, errors: String?, ssid: String) {
     val prefs = context.getSharedPreferences("jr_network_analyzer", Context.MODE_PRIVATE)
     val old = try { org.json.JSONArray(prefs.getString("history", "[]") ?: "[]") } catch (_: Exception) { org.json.JSONArray() }
     val entry = org.json.JSONObject()
         .put("time", java.text.SimpleDateFormat("dd MMM yyyy • HH:mm", java.util.Locale("id", "ID")).format(java.util.Date()))
         .put("online", report?.internetAvailable == true)
+        .put("ssid", ssid)
         .put("ping", ping?.avgMs?.toString() ?: "--")
         .put("loss", ping?.let { ((it.sent - it.received) * 100 / it.sent).toString() } ?: "--")
         .put("down", speed?.let { String.format(java.util.Locale.US, "%.2f", it.downloadMbps) } ?: "--")
@@ -1234,7 +1261,7 @@ private fun Header() {
 }
 
 @Composable
-private fun NetworkCard(report: NetworkSnapshot?) {
+private fun NetworkCard(report: NetworkSnapshot?, ssid: String) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(card).border(1.dp, Color(0xFF20364D), RoundedCornerShape(16.dp)).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Wifi, null, tint = if (report?.internetAvailable == true) green else amber, modifier = Modifier.size(18.dp))
@@ -1249,7 +1276,7 @@ private fun NetworkCard(report: NetworkSnapshot?) {
             Column(horizontalAlignment = Alignment.End) { Text("LOCAL IP", color = muted, fontSize = 10.sp); Text(report?.localIp ?: "--", color = cyan, fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(8.dp))
-        Text("Gateway: ${report?.gateway ?: "--"}", color = muted, fontSize = 10.sp)
+        Text("Wi-Fi: $ssid", color = cyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)\n        Spacer(Modifier.height(4.dp))\n        Text("Gateway: ${report?.gateway ?: "--"}", color = muted, fontSize = 10.sp)
     }
 }
 
