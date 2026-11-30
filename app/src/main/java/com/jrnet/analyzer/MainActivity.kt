@@ -812,8 +812,8 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
                         val angle = ((seed % 360) * kotlin.math.PI / 180.0).toFloat()
                         val distance = r * (0.24f + ((seed / 360) % 58) / 100f)
                         val point = androidx.compose.ui.geometry.Offset(
-                            c.x + kotlin.math.cos(angle) * distance,
-                            c.y + kotlin.math.sin(angle) * distance
+                            c.x + kotlin.math.cos(angle).toFloat() * distance,
+                            c.y + kotlin.math.sin(angle).toFloat() * distance
                         )
                         val tint = if (host.isGateway) amber else green
                         val phase = (ripplePhase + index * 0.23f) % 1f
