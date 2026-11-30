@@ -442,8 +442,8 @@ private fun extractYoutubeVideoId(input: String): String? {
     val value = input.trim()
     if (Regex("^[A-Za-z0-9_-]{11}$").matches(value)) return value
     val patterns = listOf(
-        Regex("(?:youtu\\\\.be/)([A-Za-z0-9_-]{11})"),
-        Regex("(?:youtube\\\\.com|m\\\\.youtube\\\\.com)/(?:watch\\\\?(?:[^#]*&)?v=|embed/|shorts/)([A-Za-z0-9_-]{11})")
+        Regex("(?:youtu\\.be/)([A-Za-z0-9_-]{11})"),
+        Regex("(?:youtube\\.com|m\\.youtube\\.com)/(?:watch\\?(?:[^#]*&)?v=|embed/|shorts/)([A-Za-z0-9_-]{11})")
     )
     return patterns.firstNotNullOfOrNull { it.find(value)?.groupValues?.getOrNull(1) }
 }
