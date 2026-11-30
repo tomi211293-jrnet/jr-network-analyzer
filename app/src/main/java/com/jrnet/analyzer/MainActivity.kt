@@ -165,7 +165,7 @@ private fun ipv4ToLong(address: Inet4Address): Long =
 private fun longToIpv4(value: Long): String =
     listOf(24, 16, 8, 0).joinToString(".") { shift -> ((value shr shift) and 0xffL).toString() }
 
-private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) -> Unit): LanScanResult = withContext(Dispatchers.IO) {
+private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) -> Unit, onHostFound: (LanHost) -> Unit = {}): LanScanResult = withContext(Dispatchers.IO) {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     // Scan the active Wi-Fi/Ethernet network when possible. If a VPN is active,
@@ -260,16 +260,16 @@ private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) 
                         } else {
                             "TCP terbuka: " + open.joinToString(", ")
                         }
-                        found.add(
-                            LanHost(
-                                ip = ip,
-                                label = if (isGateway) "DEFAULT GATEWAY" else "PERANGKAT MERESPONS",
-                                openPorts = portText,
-                                detection = evidence,
-                                responded = true,
-                                isGateway = isGateway
-                            )
+                        val detectedHost = LanHost(
+                            ip = ip,
+                            label = if (isGateway) "DEFAULT GATEWAY" else "PERANGKAT MERESPONS",
+                            openPorts = portText,
+                            detection = evidence,
+                            responded = true,
+                            isGateway = isGateway
                         )
+                        found.add(detectedHost)
+                        withContext(Dispatchers.Main) { onHostFound(detectedHost) }
                     }
 
                     val done = completed.incrementAndGet()
@@ -282,16 +282,16 @@ private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) 
     // The default gateway is known from Android's route table, but it is not
     // marked as responding unless a TCP probe above succeeded.
     if (!gateway.isNullOrBlank() && found.none { it.ip == gateway }) {
-        found.add(
-            LanHost(
-                ip = gateway,
-                label = "DEFAULT GATEWAY",
-                openPorts = "Tidak ada port uji TCP yang merespons",
-                detection = "Alamat gateway dari tabel route Android; belum terbukti merespons",
-                responded = false,
-                isGateway = true
-            )
+        val gatewayHost = LanHost(
+            ip = gateway,
+            label = "DEFAULT GATEWAY",
+            openPorts = "Tidak ada port uji TCP yang merespons",
+            detection = "Alamat gateway dari tabel route Android; belum terbukti merespons",
+            responded = false,
+            isGateway = true
         )
+        found.add(gatewayHost)
+        withContext(Dispatchers.Main) { onHostFound(gatewayHost) }
     }
 
     val hosts = found.distinctBy { it.ip }.sortedBy {
@@ -509,6 +509,7 @@ private fun AnalyzerScreen() {
     var lanProgress by remember { mutableFloatStateOf(0f) }
     var lanStage by remember { mutableStateOf("READY // MENUNGGU PEMINDAIAN") }
     var lanResult by remember { mutableStateOf<LanScanResult?>(null) }
+    var radarLanHosts by remember { mutableStateOf<List<LanHost>>(emptyList()) }
     var pingTarget by remember { mutableStateOf("1.1.1.1") }
     var pingRunning by remember { mutableStateOf(false) }
     var pingStage by remember { mutableStateOf("READY // MENUNGGU PING") }
@@ -574,12 +575,13 @@ private fun AnalyzerScreen() {
     LaunchedEffect(lanScanning) {
         if (lanScanning) {
             lanResult = null
+            radarLanHosts = emptyList()
             lanProgress = 0f
             try {
-                lanResult = runLanScan(context) { done, total, current ->
+                lanResult = runLanScan(context, { done, total, current ->
                     lanProgress = if (total > 0) done.toFloat() / total else 0f
                     lanStage = current
-                }
+                }, { host -> radarLanHosts = (radarLanHosts.filterNot { it.ip == host.ip } + host) })
                 lanProgress = 1f
                 lanStage = "SCAN COMPLETE // " + (lanResult?.hosts?.size ?: 0) + " HOST DITEMUKAN"
             } catch (e: Exception) {
@@ -623,7 +625,7 @@ private fun AnalyzerScreen() {
             fullTestError = null
             fullTestLog = emptyList()
             fullTestDone = false
-            speedResult = null; lanResult = null; pingSummary = null; traceHops = emptyList(); qReport = null; qSamples = emptyList()
+            speedResult = null; lanResult = null; radarLanHosts = emptyList(); pingSummary = null; traceHops = emptyList(); qReport = null; qSamples = emptyList()
             val failures = mutableListOf<String>()
             suspend fun runStep(label: String, fraction: Float, action: suspend () -> Unit) {
                 fullTestStage = label
@@ -678,13 +680,13 @@ private fun AnalyzerScreen() {
                 speedProgress = 1f
             }
             runStep("05/06 // LAN DEVICE SCAN", 5f/6f) {
-                lanResult = runLanScan(context) { done, total, current ->
+                lanResult = runLanScan(context, { done, total, current ->
                     fullTestStage = "05/06 // " + current
                     fullTestLastActivity = SystemClock.elapsedRealtime()
                     val scanProgress = if (total > 0) done.toFloat() / total else 0f
                     fullTestProgress = (4f + scanProgress.coerceIn(0f, 1f)) / 6f
                     lanProgress = scanProgress
-                }
+                }, { host -> radarLanHosts = (radarLanHosts.filterNot { it.ip == host.ip } + host) })
                 lanProgress = 1f
             }
             runStep("06/06 // NETWORK QUALITY 30 SEC", 1f) {
@@ -730,7 +732,7 @@ private fun AnalyzerScreen() {
                 Column(Modifier.weight(1f).fillMaxWidth()) {
                     androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item { Header() }
-                        item { CyberScanPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestLog, fullTestError, fullTestLastActivity) { if (!fullTestRunning) fullTestRunning = true } }
+                        item { CyberScanPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestLog, fullTestError, fullTestLastActivity, radarLanHosts) { if (!fullTestRunning) fullTestRunning = true } }
                         if (fullTestDone) item { FullTestReportPanel(report, pingSummary, speedResult, lanResult, qReport, traceHops, fullTestError) }
                         item { NetworkCard(report) }
                         item { ScanPanel(scanning, progress, stage) { if (!scanning) scanning = true } }
@@ -753,7 +755,7 @@ private fun AnalyzerScreen() {
 
 
 @Composable
-private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs: List<String>, error: String?, lastActivityAt: Long, start: () -> Unit) {
+private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs: List<String>, error: String?, lastActivityAt: Long, lanHosts: List<LanHost>, start: () -> Unit) {
     val transition = rememberInfiniteTransition(label = "cyber-pulse")
     var radarAngle by remember { mutableFloatStateOf(0f) }
     val latestActivityAt by rememberUpdatedState(lastActivityAt)
@@ -771,6 +773,7 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
         }
     }
     val pulse by transition.animateFloat(initialValue = 0.35f, targetValue = 1f, animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse), label = "pulse")
+    val ripplePhase by transition.animateFloat(initialValue = 0f, targetValue = 1f, animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "device-ripple")
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF030A08)).border(1.dp, green.copy(alpha = .55f), RoundedCornerShape(20.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Radar, null, tint = green)
@@ -801,14 +804,24 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
                         )
                         drawLine(green.copy(alpha = .95f), c, androidx.compose.ui.geometry.Offset(c.x, c.y-r), 2.dp.toPx())
                     }
-                    val dots = listOf(
-                        androidx.compose.ui.geometry.Offset(c.x + r*.55f, c.y-r*.35f),
-                        androidx.compose.ui.geometry.Offset(c.x-r*.42f, c.y+r*.48f),
-                        androidx.compose.ui.geometry.Offset(c.x+r*.12f, c.y+r*.72f)
-                    )
-                    dots.forEachIndexed { index, point ->
-                        drawCircle(if (active && index == 0) amber else green, radius = 3.dp.toPx(), center = point)
-                        drawCircle(green.copy(alpha = .24f), radius = 7.dp.toPx(), center = point, style = Stroke(1.dp.toPx()))
+                    // Every radar marker maps to a real LAN host reported by the scanner.
+                    // IP-derived placement keeps each device in a stable, repeatable position.
+                    lanHosts.forEachIndexed { index, host ->
+                        val octets = host.ip.split(".").mapNotNull { it.toIntOrNull() }
+                        val seed = octets.fold(0) { acc, part -> (acc * 31 + part) and 0x7fffffff }
+                        val angle = ((seed % 360) * kotlin.math.PI / 180.0).toFloat()
+                        val distance = r * (0.24f + ((seed / 360) % 58) / 100f)
+                        val point = androidx.compose.ui.geometry.Offset(
+                            c.x + kotlin.math.cos(angle) * distance,
+                            c.y + kotlin.math.sin(angle) * distance
+                        )
+                        val tint = if (host.isGateway) amber else green
+                        val phase = (ripplePhase + index * 0.23f) % 1f
+                        val rippleRadius = (4f + phase * 13f).dp.toPx()
+                        drawCircle(tint.copy(alpha = (1f - phase) * 0.48f), radius = rippleRadius, center = point, style = Stroke(width = 1.2.dp.toPx()))
+                        drawCircle(tint.copy(alpha = 0.13f), radius = 10.dp.toPx(), center = point)
+                        drawCircle(tint.copy(alpha = 0.95f), radius = 3.4.dp.toPx(), center = point)
+                        drawCircle(tint.copy(alpha = 0.8f), radius = 5.5.dp.toPx(), center = point, style = Stroke(width = 1.dp.toPx()))
                     }
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -825,6 +838,15 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
             }
         }
         Text("JR RADAR // " + if (active) "LIVE SWEEP • SYNCED TO SCAN ACTIVITY" else "STANDBY // READY TO ANALYZE", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = Color(0xFF68A98A), fontSize = 8.sp, letterSpacing = 1.0.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            Text("● ", color = amber, fontSize = 9.sp)
+            Text("GATEWAY", color = muted, fontSize = 8.sp)
+            Spacer(Modifier.width(12.dp))
+            Text("● ", color = green, fontSize = 9.sp)
+            Text("PERANGKAT LAN", color = muted, fontSize = 8.sp)
+            Spacer(Modifier.width(12.dp))
+            Text("${lanHosts.count { it.responded }} TERDETEKSI", color = green, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+        }
         Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Color(0xFF153326))) {
             Box(Modifier.fillMaxWidth(progress.coerceIn(0f,1f)).fillMaxHeight().background(green))
         }
