@@ -428,6 +428,49 @@ private suspend fun runTraceRoute(targetInput: String, onProgress: (Int, String)
 }
 
 private data class SpeedTestResult(val downloadMbps: Double, val uploadMbps: Double, val downloadBytes: Long, val uploadBytes: Long, val durationSeconds: Double)
+private data class YoutubeLevelResult(val label: String, val requiredMbps: Double, val measuredMbps: Double, val score: Int)
+private data class YoutubeTestResult(val levels: List<YoutubeLevelResult>, val overallScore: Int, val stability: String)
+
+private suspend fun runYoutubeStreamingTest(onUpdate: (String, Float, Double) -> Unit): YoutubeTestResult = withContext(Dispatchers.IO) {
+    val levels = listOf(Triple("360p", 1.5, 1), Triple("720p", 5.0, 2), Triple("1080p", 8.0, 3))
+    val results = mutableListOf<YoutubeLevelResult>()
+    val buffer = ByteArray(64 * 1024)
+    levels.forEachIndexed { index, level ->
+        onUpdate("UJI STREAMING // ${level.first}", index / 3f, 0.0)
+        val connection = URL("https://speed.cloudflare.com/__down?bytes=12582912&cache=" + System.nanoTime()).openConnection() as HttpURLConnection
+        var received = 0L
+        val started = System.nanoTime()
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 12000
+            connection.readTimeout = 7000
+            connection.useCaches = false
+            connection.setRequestProperty("Cache-Control", "no-cache")
+            val code = connection.responseCode
+            if (code !in 200..299) throw IllegalStateException("Server uji HTTP " + code)
+            connection.inputStream.use { input ->
+                while ((System.nanoTime() - started) < 5_000_000_000L && received < 12L * 1024L * 1024L) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    received += count
+                    val elapsed = (System.nanoTime() - started).coerceAtLeast(1L) / 1_000_000_000.0
+                    onUpdate("UJI STREAMING // ${level.first}", (index + (elapsed / 5.0).coerceIn(0.0, 1.0)) / 3f, received * 8.0 / elapsed / 1_000_000.0)
+                }
+            }
+        } finally { connection.disconnect() }
+        val seconds = ((System.nanoTime() - started).coerceAtLeast(1L) / 1_000_000_000.0).coerceAtLeast(.1)
+        val measured = received * 8.0 / seconds / 1_000_000.0
+        if (received == 0L) throw IllegalStateException("Tidak ada data diterima saat uji ${level.first}")
+        val score = ((measured / level.second) * 100.0).toInt().coerceIn(0, 100)
+        results.add(YoutubeLevelResult(level.first, level.second, measured, score))
+        onUpdate("SELESAI // ${level.first}", (index + 1) / 3f, measured)
+    }
+    val values = results.map { it.measuredMbps }
+    val average = values.average().coerceAtLeast(.1)
+    val variation = if (values.size > 1) (values.maxOrNull()!! - values.minOrNull()!!) / average else 0.0
+    val stability = when { variation <= .25 -> "STABIL"; variation <= .60 -> "CUKUP STABIL"; else -> "KECEPATAN BERUBAH-UBAH" }
+    YoutubeTestResult(results, results.map { it.score }.average().toInt().coerceIn(0, 100), stability)
+}
 
 private suspend fun runSpeedTest(onUpdate: (String, Float, Double) -> Unit): SpeedTestResult = withContext(Dispatchers.IO) {
     val downBytes = 10L * 1024L * 1024L
@@ -533,6 +576,11 @@ private fun AnalyzerScreen() {
     var speedStage by remember { mutableStateOf("READY // SIAP UJI KECEPATAN") }
     var liveSpeed by remember { mutableStateOf(0.0) }
     var speedResult by remember { mutableStateOf<SpeedTestResult?>(null) }
+    var youtubeTesting by remember { mutableStateOf(false) }
+    var youtubeProgress by remember { mutableFloatStateOf(0f) }
+    var youtubeStage by remember { mutableStateOf("READY // STREAMING TEST IDLE") }
+    var youtubeLiveMbps by remember { mutableStateOf(0.0) }
+    var youtubeResult by remember { mutableStateOf<YoutubeTestResult?>(null) }
     var tab by remember { mutableIntStateOf(0) }
     var lanScanning by remember { mutableStateOf(false) }
     var lanProgress by remember { mutableFloatStateOf(0f) }
@@ -581,6 +629,20 @@ private fun AnalyzerScreen() {
 
 
     LaunchedEffect(speedTesting) {
+    LaunchedEffect(youtubeTesting) {
+        if (youtubeTesting) {
+            youtubeResult = null
+            youtubeProgress = 0f
+            youtubeLiveMbps = 0.0
+            try {
+                youtubeResult = runYoutubeStreamingTest { current, p, mbps -> youtubeStage = current; youtubeProgress = p; youtubeLiveMbps = mbps }
+                youtubeResult?.let { saveYoutubeHistory(context, it, testSsid) }
+                youtubeProgress = 1f
+                youtubeStage = "TEST COMPLETE // ESTIMASI SIAP STREAMING"
+            } catch (e: Exception) { youtubeStage = "TEST FAILED // " + (e.message ?: e.javaClass.simpleName) }
+            youtubeTesting = false
+        }
+    }
         if (speedTesting) {
             speedResult = null
             speedProgress = 0f
@@ -752,8 +814,8 @@ private fun AnalyzerScreen() {
     MaterialTheme(colorScheme = darkColorScheme(background = night, surface = card, primary = cyan, secondary = green)) {
         Scaffold(containerColor = night, bottomBar = {
             NavigationBar(containerColor = Color(0xFF08111E)) {
-                val names = listOf("Home", "Ping", "Speed", "Tools", "History")
-                val icons = listOf(Icons.Default.Dashboard, Icons.Default.NetworkPing, Icons.Default.Speed, Icons.Default.Build, Icons.Default.History)
+                val names = listOf("Home", "Ping", "Speed", "Tools", "YouTube", "History")
+                val icons = listOf(Icons.Default.Dashboard, Icons.Default.NetworkPing, Icons.Default.Speed, Icons.Default.Build, Icons.Default.PlayArrow, Icons.Default.History)
                 names.forEachIndexed { i, label ->
                     NavigationBarItem(tab == i, { tab = i }, icon = { Icon(icons[i], null) }, label = { Text(label, fontSize = 10.sp) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = cyan, selectedTextColor = cyan, indicatorColor = Color(0xFF142B40), unselectedIconColor = muted, unselectedTextColor = muted))
                 }
@@ -791,10 +853,14 @@ private fun AnalyzerScreen() {
                                 item { Text("DNS saat ini diperiksa otomatis dalam Network Diagnostics (resolver sistem). Tes DNS khusus dengan pemilihan server akan menjadi modul lanjutan.", color = muted, fontSize = 10.sp) }
                             }
                             4 -> {
+                                item { Section("JR YOUTUBE STREAMING TEST", "Estimasi kesiapan jaringan untuk video") }
+                                item { YoutubeStreamingPanel(youtubeTesting, youtubeProgress, youtubeStage, youtubeLiveMbps, youtubeResult) { if (!youtubeTesting) { testSsid = readWifiSsid(context); youtubeTesting = true } } }
+                            }
+                            5 -> {
                                 item { HistoryPanel(loadTestHistory(context)) }
                             }
                         }
-                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.9.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
+                        item { Text("JR NETWORK ANALYZER  •  VERSION 1.0.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
                     }
                 }
             }
@@ -1210,12 +1276,75 @@ private fun saveTestHistory(context: Context, report: NetworkSnapshot?, ping: Pi
 }
 
 private fun loadTestHistory(context: Context): List<org.json.JSONObject> {
+private fun saveYoutubeHistory(context: Context, result: YoutubeTestResult, ssid: String) {
+    val prefs = context.getSharedPreferences("jr_network_analyzer", Context.MODE_PRIVATE)
+    val old = try { org.json.JSONArray(prefs.getString("history", "[]") ?: "[]") } catch (_: Exception) { org.json.JSONArray() }
+    val entry = org.json.JSONObject()
+        .put("kind", "YOUTUBE")
+        .put("time", java.text.SimpleDateFormat("dd MMM yyyy • HH:mm", java.util.Locale("id", "ID")).format(java.util.Date()))
+        .put("ssid", ssid)
+        .put("yt360", result.levels.getOrNull(0)?.score ?: 0)
+        .put("yt720", result.levels.getOrNull(1)?.score ?: 0)
+        .put("yt1080", result.levels.getOrNull(2)?.score ?: 0)
+        .put("ytOverall", result.overallScore)
+        .put("ytStability", result.stability)
+        .put("status", "SELESAI")
+    val updated = org.json.JSONArray().put(entry)
+    for (i in 0 until minOf(old.length(), 19)) updated.put(old.getJSONObject(i))
+    prefs.edit().putString("history", updated.toString()).apply()
+}
     return try {
         val json = org.json.JSONArray(context.getSharedPreferences("jr_network_analyzer", Context.MODE_PRIVATE).getString("history", "[]") ?: "[]")
         (0 until json.length()).map { json.getJSONObject(it) }
     } catch (_: Exception) { emptyList() }
 }
 
+@Composable
+private fun HistoryPanel(records: List<org.json.JSONObject>) {@Composable
+private fun YoutubeStreamingPanel(active: Boolean, progress: Float, stage: String, liveMbps: Double, result: YoutubeTestResult?, start: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(card).border(1.dp, cyan.copy(alpha = .3f), RoundedCornerShape(18.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.PlayCircle, null, tint = cyan, modifier = Modifier.size(25.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text("STREAMING READINESS", color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                Text("Uji throughput berkelanjutan • 3 level kualitas", color = muted, fontSize = 9.sp)
+            }
+            Text(if (active) "${(progress * 100).toInt()}%" else "JR", color = green, fontWeight = FontWeight.Black, fontSize = 18.sp)
+        }
+        if (active) {
+            LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape), color = cyan, trackColor = Color(0xFF1C3349))
+            Text(stage, color = green, fontSize = 9.sp)
+            Text(String.format(java.util.Locale.US, "%.2f Mbps", liveMbps), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
+        }
+        if (result != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                result.levels.forEach { level ->
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF101D2B)).padding(10.dp)) {
+                        Text(level.label, color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("${level.score}%", color = if (level.score >= 80) green else amber, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                        Text(String.format(java.util.Locale.US, "%.1f Mbps", level.measuredMbps), color = Color.White, fontSize = 9.sp)
+                        Text(if (level.score >= 100) "LANCAR" else if (level.score >= 80) "CUKUP" else if (level.score >= 50) "BERPOTENSI BUFFER" else "BELUM SIAP", color = muted, fontSize = 8.sp)
+                    }
+                }
+            }
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF10283A)).padding(12.dp)) {
+                Text("SKOR KESELURUHAN", color = muted, fontSize = 9.sp, letterSpacing = 1.sp)
+                Text("${result.overallScore}%", color = green, fontSize = 32.sp, fontWeight = FontWeight.Black)
+                Text("Variasi hasil antar level: ${result.stability}", color = Color.White, fontSize = 10.sp)
+            }
+            Text("Skor dibanding kebutuhan perkiraan: 360p 1,5 Mbps, 720p 5 Mbps, 1080p 8 Mbps. Ini bukan tes pemutaran langsung dari server YouTube.", color = muted, fontSize = 9.sp)
+        } else if (!active) {
+            Text("Uji tiga level kualitas secara berurutan. Setiap level mengukur transfer data selama beberapa detik, bukan hanya mengambil angka puncak Speed Test.", color = muted, fontSize = 10.sp)
+            Text(stage, color = muted, fontSize = 9.sp)
+        }
+        Button(onClick = start, enabled = !active, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(11.dp), colors = ButtonDefaults.buttonColors(containerColor = cyan, contentColor = Color(0xFF04101B))) {
+            Icon(Icons.Default.PlayArrow, null)
+            Spacer(Modifier.width(8.dp))
+            Text(if (result == null) "MULAI YOUTUBE STREAMING TEST" else "UJI ULANG", fontWeight = FontWeight.Black)
+        }
+    }
+}
 @Composable
 private fun HistoryPanel(records: List<org.json.JSONObject>) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1243,6 +1372,21 @@ private fun HistoryPanel(records: List<org.json.JSONObject>) {
                         Text(item.optString("ssid").takeIf { it.isNotBlank() } ?: "SSID tidak tersedia", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
+                if (item.optString("kind") == "YOUTUBE") {
+                    Text("ESTIMASI KELANCARAN STREAMING", color = cyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Metric("360p", item.optString("yt360"), "%", green, Modifier.weight(1f))
+                        Metric("720p", item.optString("yt720"), "%", cyan, Modifier.weight(1f))
+                        Metric("1080p", item.optString("yt1080"), "%", amber, Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Metric("TOTAL", item.optString("ytOverall"), "%", green, Modifier.weight(1f))
+                        Column(Modifier.weight(2f).clip(RoundedCornerShape(12.dp)).background(card).padding(11.dp)) {
+                            Text("KESTABILAN", color = muted, fontSize = 9.sp)
+                            Text(item.optString("ytStability"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Metric("PING AVG", item.optString("ping"), "ms", cyan, Modifier.weight(1f))
                     Metric("LOSS", item.optString("loss"), "%", amber, Modifier.weight(1f))
@@ -1252,6 +1396,7 @@ private fun HistoryPanel(records: List<org.json.JSONObject>) {
                     Metric("UPLOAD", item.optString("up"), "Mbps", cyan, Modifier.weight(1f))
                     Metric("LAN HOST", item.optString("hosts"), "", green, Modifier.weight(1f))
                     Metric("QUALITY AVG", item.optString("quality"), "ms", amber, Modifier.weight(1f))
+                }
                 }
             }
         }
