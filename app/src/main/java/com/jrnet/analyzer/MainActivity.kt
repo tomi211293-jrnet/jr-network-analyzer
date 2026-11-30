@@ -471,7 +471,7 @@ html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#000;over
 <script>
 var player=null;
 var lastQuality="Belum dilaporkan";
-var playingMs=0, bufferingMs=0, stallCount=0, stalledMs=0;
+var playingMs=0, bufferingMs=0, stallCount=0, stalledMs=0, stalledTotalMs=0;
 var previousTime=0, previousWall=Date.now();
 function reportMetrics(){
   if(!player) return;
@@ -482,7 +482,7 @@ function reportMetrics(){
   try { state=player.getPlayerState(); current=player.getCurrentTime(); } catch(e) {}
   if(state===1){
     playingMs+=delta;
-    if(current<=previousTime+0.02) stalledMs+=delta;
+    if(current<=previousTime+0.02) { stalledMs+=delta; stalledTotalMs+=delta; }
     else { if(stalledMs>=1500) stallCount++; stalledMs=0; }
   } else if(state===3) {
     bufferingMs+=delta;
@@ -494,12 +494,12 @@ function reportMetrics(){
   try {
     JRBridge.onMetrics(JSON.stringify({
       state:state, currentTime:current, quality:lastQuality,
-      playingMs:playingMs, bufferingMs:bufferingMs, stalls:stallCount
+      playingMs:playingMs, bufferingMs:bufferingMs, stalledMs:stalledTotalMs, stalls:stallCount
     }));
   } catch(e) {}
 }
 function resetMetrics(){
-  playingMs=0; bufferingMs=0; stallCount=0; stalledMs=0;
+  playingMs=0; bufferingMs=0; stallCount=0; stalledMs=0; stalledTotalMs=0; lastQuality='Belum dilaporkan';
   previousTime=player ? player.getCurrentTime() : 0;
   previousWall=Date.now();
 }
@@ -1452,6 +1452,7 @@ private fun YoutubeLivePlaybackPanel() {
     var reportedQuality by remember { mutableStateOf("Belum dilaporkan") }
     var playingMs by remember { mutableLongStateOf(0L) }
     var bufferingMs by remember { mutableLongStateOf(0L) }
+    var stalledTotalMs by remember { mutableLongStateOf(0L) }
     var stalls by remember { mutableIntStateOf(0) }
     var measuring by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
@@ -1469,6 +1470,7 @@ private fun YoutubeLivePlaybackPanel() {
                 val quality = data.optString("quality", "Belum dilaporkan")
                 val played = data.optLong("playingMs", 0L)
                 val buffered = data.optLong("bufferingMs", 0L)
+                val stalled = data.optLong("stalledMs", 0L)
                 val stallCount = data.optInt("stalls", 0)
                 val errorCode = data.optInt("error", 0)
                 Handler(Looper.getMainLooper()).post {
@@ -1477,6 +1479,7 @@ private fun YoutubeLivePlaybackPanel() {
                     reportedQuality = quality
                     playingMs = played
                     bufferingMs = buffered
+                    stalledTotalMs = stalled
                     stalls = stallCount
                     if (state == -2) loadError = "YouTube menolak video ini (kode " + errorCode + "). Coba video lain yang mengizinkan pemutaran sematan."
                 }
@@ -1501,7 +1504,8 @@ private fun YoutubeLivePlaybackPanel() {
                 loadError = "Pengukuran belum valid: video harus benar-benar diputar setidaknya 15 detik. Tekan Play lalu ulangi pengukuran."
             } else {
                 val totalActive = (played + buffered).coerceAtLeast(1L)
-                val score = ((played.toDouble() / totalActive.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                val badTime = (buffered + stalledTotalMs).coerceAtMost(totalActive)
+                val score = (100.0 - badTime.toDouble() / totalActive.toDouble() * 100.0).toInt().coerceIn(0, 100)
                 val measured = YoutubeLiveResult(
                     videoId = videoId,
                     smoothness = score,
