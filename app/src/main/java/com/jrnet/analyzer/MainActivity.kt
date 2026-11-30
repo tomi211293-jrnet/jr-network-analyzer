@@ -451,26 +451,27 @@ private fun extractYoutubeVideoId(input: String): String? {
 private data class YoutubeTestResult(val levels: List<YoutubeLevelResult>, val overallScore: Int, val stability: String)
 
 private suspend fun runYoutubeStreamingTest(onUpdate: (String, Float, Double) -> Unit): YoutubeTestResult = withContext(Dispatchers.IO) {
-    val levels = listOf(Triple("360p", 1.5, 1), Triple("720p", 5.0, 2), Triple("1080p", 8.0, 3))
+    // Ambang ini mengikuti rekomendasi sustained speed YouTube: 360p 0.7, 720p 2.5, 1080p 5 Mbps.
+    val levels = listOf(Triple("360p", 0.7, 1), Triple("720p", 2.5, 2), Triple("1080p", 5.0, 3))
     val results = mutableListOf<YoutubeLevelResult>()
     val buffer = ByteArray(64 * 1024)
-    // Use public static test files; the previous Cloudflare endpoint can reject app requests with HTTP 403.
+    // File besar agar pengukuran 8 detik tidak cepat selesai pada koneksi yang kencang.
     val testServers = listOf(
-        "https://proof.ovh.net/files/10Mb.dat",
-        "https://speedtest.tele2.net/10MB.zip"
+        "https://proof.ovh.net/files/100Mb.dat",
+        "https://speedtest.tele2.net/100MB.zip"
     )
     levels.forEachIndexed { index, level ->
-        onUpdate("UJI STREAMING // ${level.first}", index / 3f, 0.0)
-        var received = 0L
-        val started = System.nanoTime()
+        onUpdate("UJI BANDWIDTH VIDEO // ${level.first}", index / 3f, 0.0)
+        var measured = 0.0
         var lastError: Exception? = null
         for (server in testServers) {
             var connection: HttpURLConnection? = null
+            var received = 0L
             try {
                 connection = (URL(server).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 15000
-                    readTimeout = 10000
+                    readTimeout = 15000
                     useCaches = false
                     setRequestProperty("Cache-Control", "no-cache")
                     setRequestProperty("User-Agent", "JR-Network-Analyzer/1.0 (Android)")
@@ -478,25 +479,38 @@ private suspend fun runYoutubeStreamingTest(onUpdate: (String, Float, Double) ->
                 }
                 val code = connection.responseCode
                 if (code !in 200..299) throw IllegalStateException("HTTP $code dari server uji")
+                // Mulai stopwatch setelah koneksi dan respons server siap, supaya waktu koneksi tidak
+                // ikut dihitung sebagai waktu transfer data.
+                val started = System.nanoTime()
                 connection.inputStream.use { input ->
-                    while ((System.nanoTime() - started) < 5_000_000_000L && received < 10L * 1024L * 1024L) {
+                    while ((System.nanoTime() - started) < 8_000_000_000L) {
                         val count = input.read(buffer)
                         if (count < 0) break
                         received += count
                         val elapsed = (System.nanoTime() - started).coerceAtLeast(1L) / 1_000_000_000.0
-                        onUpdate("UJI STREAMING // ${level.first}", ((index + (elapsed / 5.0).coerceIn(0.0, 1.0)) / 3.0).toFloat(), received * 8.0 / elapsed / 1_000_000.0)
+                        val currentMbps = received * 8.0 / elapsed / 1_000_000.0
+                        onUpdate(
+                            "UJI BANDWIDTH VIDEO // ${level.first}",
+                            ((index + (elapsed / 8.0).coerceIn(0.0, 1.0)) / 3.0).toFloat(),
+                            currentMbps
+                        )
                     }
                 }
-                if (received > 0L) break
+                val elapsedSeconds = ((System.nanoTime() - started).coerceAtLeast(1L) / 1_000_000_000.0).coerceAtLeast(0.1)
+                if (received > 0L) {
+                    measured = received * 8.0 / elapsedSeconds / 1_000_000.0
+                    break
+                }
+                throw IllegalStateException("Server tidak mengirim data")
             } catch (e: Exception) {
                 lastError = e
             } finally {
                 connection?.disconnect()
             }
         }
-        if (received == 0L) throw IllegalStateException("Semua server uji gagal untuk ${level.first}: ${lastError?.message ?: "tidak ada data"}")
-        val seconds = ((System.nanoTime() - started).coerceAtLeast(1L) / 1_000_000_000.0).coerceAtLeast(.1)
-        val measured = received * 8.0 / seconds / 1_000_000.0
+        if (measured <= 0.0) {
+            throw IllegalStateException("Semua server uji gagal untuk ${level.first}: ${lastError?.message ?: "tidak ada data"}")
+        }
         val score = ((measured / level.second) * 100.0).toInt().coerceIn(0, 100)
         results.add(YoutubeLevelResult(level.first, level.second, measured, score))
         onUpdate("SELESAI // ${level.first}", (index + 1) / 3f, measured)
@@ -504,7 +518,11 @@ private suspend fun runYoutubeStreamingTest(onUpdate: (String, Float, Double) ->
     val values = results.map { it.measuredMbps }
     val average = values.average().coerceAtLeast(.1)
     val variation = if (values.size > 1) (values.maxOrNull()!! - values.minOrNull()!!) / average else 0.0
-    val stability = when { variation <= .25 -> "STABIL"; variation <= .60 -> "CUKUP STABIL"; else -> "KECEPATAN BERUBAH-UBAH" }
+    val stability = when {
+        variation <= .25 -> "VARIASI RENDAH"
+        variation <= .60 -> "VARIASI SEDANG"
+        else -> "VARIASI TINGGI"
+    }
     YoutubeTestResult(results, results.map { it.score }.average().toInt().coerceIn(0, 100), stability)
 }
 
@@ -1367,7 +1385,7 @@ private fun YoutubeStreamingPanel(active: Boolean, progress: Float, stage: Strin
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.PlayArrow, null, tint = cyan, modifier = Modifier.size(25.dp))
             Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) { Text("STREAMING READINESS", color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp); Text("Uji throughput berkelanjutan • 3 level kualitas", color = muted, fontSize = 9.sp) }
+            Column(Modifier.weight(1f)) { Text("STREAMING READINESS", color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp); Text("Uji bandwidth 8 detik per level • file uji umum", color = muted, fontSize = 9.sp) }
             Text(if (active) "${(progress * 100).toInt()}%" else "JR", color = green, fontWeight = FontWeight.Black, fontSize = 18.sp)
         }
         if (active) {
@@ -1381,16 +1399,16 @@ private fun YoutubeStreamingPanel(active: Boolean, progress: Float, stage: Strin
                     Text(level.label, color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Text("${level.score}%", color = if (level.score >= 80) green else amber, fontSize = 22.sp, fontWeight = FontWeight.Black)
                     Text(String.format(java.util.Locale.US, "%.1f Mbps", level.measuredMbps), color = Color.White, fontSize = 9.sp)
-                    Text(if (level.score >= 100) "LANCAR" else if (level.score >= 80) "CUKUP" else if (level.score >= 50) "BERPOTENSI BUFFER" else "BELUM SIAP", color = muted, fontSize = 8.sp)
+                    Text(if (level.score >= 100) "MEMENUHI" else if (level.score >= 80) "MENDEKATI" else if (level.score >= 50) "RAWAN BUFFER" else "KURANG", color = muted, fontSize = 8.sp)
                 } }
             }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF10283A)).padding(12.dp)) {
                 Text("SKOR KESELURUHAN", color = muted, fontSize = 9.sp, letterSpacing = 1.sp)
                 Text("${result.overallScore}%", color = green, fontSize = 32.sp, fontWeight = FontWeight.Black)
-                Text("Variasi hasil antar level: ${result.stability}", color = Color.White, fontSize = 10.sp)
+                Text("Variasi antar 3 pengukuran: ${result.stability}", color = Color.White, fontSize = 10.sp)
             }
-            Text("Skor dibanding kebutuhan perkiraan: 360p 1,5 Mbps, 720p 5 Mbps, 1080p 8 Mbps. Ini bukan tes pemutaran langsung dari server YouTube.", color = muted, fontSize = 9.sp)
-        } else if (!active) { Text("Uji tiga level kualitas secara berurutan. Setiap level mengukur transfer data selama beberapa detik, bukan hanya mengambil angka puncak Speed Test.", color = muted, fontSize = 10.sp); Text(stage, color = muted, fontSize = 9.sp) }
+            Text("Skor = perbandingan bandwidth terukur dengan acuan YouTube: 360p 0,7 Mbps • 720p 2,5 Mbps • 1080p 5 Mbps. 100% berarti memenuhi acuan kecepatan, bukan jaminan video pasti lancar. Tes memakai file uji umum, bukan stream YouTube langsung.", color = muted, fontSize = 9.sp)
+        } else if (!active) { Text("Mengukur kecepatan download berkelanjutan selama maksimal 8 detik untuk tiap level. Hasil adalah estimasi kecukupan bandwidth, bukan pengujian pemutaran video YouTube.", color = muted, fontSize = 10.sp); Text(stage, color = muted, fontSize = 9.sp) }
         Button(onClick = start, enabled = !active, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(11.dp), colors = ButtonDefaults.buttonColors(containerColor = cyan, contentColor = Color(0xFF04101B))) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text(if (result == null) "MULAI YOUTUBE STREAMING TEST" else "UJI ULANG", fontWeight = FontWeight.Black) }
     }
 }
@@ -1422,7 +1440,7 @@ private fun HistoryPanel(records: List<org.json.JSONObject>) {
                     Text("Video ID: " + item.optString("videoId") + " • Kualitas dilaporkan: " + item.optString("ytQuality"), color = muted, fontSize = 9.sp)
                     Text("Pemutaran aktif: " + item.optString("ytPlayedSec") + " detik", color = muted, fontSize = 9.sp)
                 } else if (item.optString("kind") == "YOUTUBE") {
-                    Text("ESTIMASI KELANCARAN STREAMING", color = cyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text("KECUKUPAN BANDWIDTH VIDEO", color = cyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("360p", item.optString("yt360"), "%", green, Modifier.weight(1f)); Metric("720p", item.optString("yt720"), "%", cyan, Modifier.weight(1f)); Metric("1080p", item.optString("yt1080"), "%", amber, Modifier.weight(1f)) }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Metric("TOTAL", item.optString("ytOverall"), "%", green, Modifier.weight(1f))
@@ -1432,7 +1450,7 @@ private fun HistoryPanel(records: List<org.json.JSONObject>) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("PING AVG", item.optString("ping"), "ms", cyan, Modifier.weight(1f)); Metric("LOSS", item.optString("loss"), "%", amber, Modifier.weight(1f)); Metric("DOWN", item.optString("down"), "Mbps", green, Modifier.weight(1f)) }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("UPLOAD", item.optString("up"), "Mbps", cyan, Modifier.weight(1f)); Metric("LAN HOST", item.optString("hosts"), "", green, Modifier.weight(1f)); Metric("QUALITY AVG", item.optString("quality"), "ms", amber, Modifier.weight(1f)) }
                     if (item.optInt("ytOverall", -1) >= 0) {
-                        Text("ESTIMASI STREAMING VIDEO", color = cyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text("KECUKUPAN BANDWIDTH VIDEO", color = cyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("360p", item.optString("yt360"), "%", green, Modifier.weight(1f)); Metric("720p", item.optString("yt720"), "%", cyan, Modifier.weight(1f)); Metric("1080p", item.optString("yt1080"), "%", amber, Modifier.weight(1f)) }
                         Text("Skor keseluruhan ${item.optString("ytOverall")}% • ${item.optString("ytStability")}", color = muted, fontSize = 9.sp)
                     }
