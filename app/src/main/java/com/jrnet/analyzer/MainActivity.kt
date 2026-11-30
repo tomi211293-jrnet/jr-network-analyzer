@@ -1,6 +1,7 @@
 package com.jrnet.analyzer
 
 import android.os.Bundle
+import android.os.SystemClock
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -424,6 +425,7 @@ private fun AnalyzerScreen() {
     var fullTestError by remember { mutableStateOf<String?>(null) }
     var fullTestLog by remember { mutableStateOf(listOf<String>()) }
     var fullTestDone by remember { mutableStateOf(false) }
+    var fullTestLastActivity by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(scanning) {
         if (scanning) {
@@ -514,6 +516,7 @@ private fun AnalyzerScreen() {
     LaunchedEffect(fullTestRunning) {
         if (fullTestRunning) {
             fullTestProgress = 0f
+            fullTestLastActivity = SystemClock.elapsedRealtime()
             fullTestError = null
             fullTestLog = emptyList()
             fullTestDone = false
@@ -521,6 +524,8 @@ private fun AnalyzerScreen() {
             val failures = mutableListOf<String>()
             suspend fun runStep(label: String, fraction: Float, action: suspend () -> Unit) {
                 fullTestStage = label
+                fullTestLastActivity = SystemClock.elapsedRealtime()
+                fullTestProgress = (fraction - 1f / 6f).coerceAtLeast(0f)
                 fullTestLog = (fullTestLog + "> " + label).takeLast(8)
                 try {
                     action()
@@ -533,24 +538,60 @@ private fun AnalyzerScreen() {
                 fullTestProgress = fraction
             }
             runStep("01/06 // NETWORK & DNS", 1f/6f) {
-                report = runNetworkDiagnostics(context) { fullTestStage = "01/06 // " + it }
+                report = runNetworkDiagnostics(context) {
+                    fullTestStage = "01/06 // " + it
+                    fullTestLastActivity = SystemClock.elapsedRealtime()
+                    val stageProgress = when {
+                        it.contains("GATEWAY") -> 0.04f
+                        it.contains("INTERNET") -> 0.09f
+                        it.contains("DNS") -> 0.14f
+                        else -> 0.02f
+                    }
+                    fullTestProgress = stageProgress / 6f
+                }
             }
             runStep("02/06 // PING & LATENCY", 2f/6f) {
-                pingSummary = runAdvancedPing(pingTarget) { _, current -> fullTestStage = "02/06 // " + current }
+                pingSummary = runAdvancedPing(pingTarget) { n, current ->
+                    fullTestStage = "02/06 // " + current
+                    fullTestLastActivity = SystemClock.elapsedRealtime()
+                    fullTestProgress = (1f + n.coerceIn(0, 5) / 5f) / 6f
+                }
             }
             runStep("03/06 // TRACEROUTE", 3f/6f) {
-                traceHops = runTraceRoute(pingTarget) { _, current -> fullTestStage = "03/06 // " + current }
+                traceHops = runTraceRoute(pingTarget) { n, current ->
+                    fullTestStage = "03/06 // " + current
+                    fullTestLastActivity = SystemClock.elapsedRealtime()
+                    fullTestProgress = (2f + n.coerceIn(0, 10) / 10f) / 6f
+                }
             }
             runStep("04/06 // DOWNLOAD & UPLOAD", 4f/6f) {
-                speedResult = runSpeedTest { current, p, mbps -> fullTestStage = "04/06 // " + current; speedProgress = 0.5f + p * 0.5f; liveSpeed = mbps }
+                speedResult = runSpeedTest { current, p, mbps ->
+                    fullTestStage = "04/06 // " + current
+                    fullTestLastActivity = SystemClock.elapsedRealtime()
+                    fullTestProgress = (3f + p.coerceIn(0f, 1f)) / 6f
+                    speedProgress = 0.5f + p * 0.5f
+                    liveSpeed = mbps
+                }
                 speedProgress = 1f
             }
             runStep("05/06 // LAN DEVICE SCAN", 5f/6f) {
-                lanResult = runLanScan(context) { done, total, current -> fullTestStage = "05/06 // " + current; lanProgress = if(total>0) done.toFloat()/total else 0f }
+                lanResult = runLanScan(context) { done, total, current ->
+                    fullTestStage = "05/06 // " + current
+                    fullTestLastActivity = SystemClock.elapsedRealtime()
+                    val scanProgress = if (total > 0) done.toFloat() / total else 0f
+                    fullTestProgress = (4f + scanProgress.coerceIn(0f, 1f)) / 6f
+                    lanProgress = scanProgress
+                }
                 lanProgress = 1f
             }
             runStep("06/06 // NETWORK QUALITY 30 SEC", 1f) {
-                qReport = monitorQuality(30) { n, sample -> qSamples = qSamples + sample; qProgress = n / 30f; qStatus = "MONITORING // " + n + "/30" }
+                qReport = monitorQuality(30) { n, sample ->
+                    qSamples = qSamples + sample
+                    qProgress = n / 30f
+                    qStatus = "MONITORING // " + n + "/30"
+                    fullTestLastActivity = SystemClock.elapsedRealtime()
+                    fullTestProgress = (5f + n.coerceIn(0, 30) / 30f) / 6f
+                }
                 qStatus = "COMPLETE // " + (qReport?.received ?: 0) + "/30 REPLY"
                 qProgress = 1f
             }
@@ -586,7 +627,7 @@ private fun AnalyzerScreen() {
                 Column(Modifier.weight(1f).fillMaxWidth()) {
                     androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item { Header() }
-                        item { CyberScanPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestLog, fullTestError) { if (!fullTestRunning) fullTestRunning = true } }
+                        item { CyberScanPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestLog, fullTestError, fullTestLastActivity) { if (!fullTestRunning) fullTestRunning = true } }
                         if (fullTestDone) item { FullTestReportPanel(report, pingSummary, speedResult, lanResult, qReport, traceHops, fullTestError) }
                         item { NetworkCard(report) }
                         item { ScanPanel(scanning, progress, stage) { if (!scanning) scanning = true } }
@@ -609,8 +650,18 @@ private fun AnalyzerScreen() {
 
 
 @Composable
-private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs: List<String>, error: String?, start: () -> Unit) {
+private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs: List<String>, error: String?, lastActivityAt: Long, start: () -> Unit) {
     val transition = rememberInfiniteTransition(label = "cyber-pulse")
+    val radarSweep = remember { Animatable(0f) }
+    val latestActivityAt by rememberUpdatedState(lastActivityAt)
+    LaunchedEffect(active) {
+        while (true) {
+            val idleFor = if (latestActivityAt > 0L) (SystemClock.elapsedRealtime() - latestActivityAt).coerceAtLeast(0L) else 2500L
+            val duration = if (active) (850L + idleFor * 2L).coerceIn(850L, 6500L).toInt() else 6500
+            radarSweep.animateTo(radarSweep.value + 360f, animationSpec = tween(duration, easing = LinearEasing))
+            if (radarSweep.value >= 3600f) radarSweep.snapTo(radarSweep.value % 360f)
+        }
+    }
     val pulse by transition.animateFloat(initialValue = 0.35f, targetValue = 1f, animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse), label = "pulse")
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF030A08)).border(1.dp, green.copy(alpha = .55f), RoundedCornerShape(20.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -623,11 +674,6 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
             Text(if (active) "● LIVE" else "● READY", color = if (active) green.copy(alpha = pulse) else muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
         }
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val radarSweep by rememberInfiniteTransition(label = "jr-radar-sweep").animateFloat(
-                initialValue = 0f, targetValue = 360f,
-                animationSpec = infiniteRepeatable(tween(if (active) 2200 else 6500, easing = LinearEasing), RepeatMode.Restart),
-                label = "radar-angle"
-            )
             Box(Modifier.size(218.dp).clip(CircleShape).background(Color(0xFF061A20)).border(1.dp, green.copy(alpha = .65f), CircleShape), contentAlignment = Alignment.Center) {
                 Canvas(Modifier.fillMaxSize().padding(5.dp)) {
                     val c = center
@@ -638,7 +684,7 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
                     }
                     drawLine(green.copy(alpha = .24f), androidx.compose.ui.geometry.Offset(c.x-r,c.y), androidx.compose.ui.geometry.Offset(c.x+r,c.y), 1.dp.toPx())
                     drawLine(green.copy(alpha = .24f), androidx.compose.ui.geometry.Offset(c.x,c.y-r), androidx.compose.ui.geometry.Offset(c.x,c.y+r), 1.dp.toPx())
-                    rotate(radarSweep, c) {
+                    rotate(radarSweep.value % 360f, c) {
                         drawArc(
                             brush = Brush.sweepGradient(listOf(Color.Transparent, green.copy(alpha = .04f), green.copy(alpha = .42f), Color.Transparent)),
                             startAngle = 0f, sweepAngle = 72f, useCenter = true,
@@ -664,7 +710,7 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
                 }
             }
         }
-        Text("JR RADAR // " + if (active) "SIGNAL ANALYSIS IN PROGRESS" else "READY TO ANALYZE", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = Color(0xFF68A98A), fontSize = 8.sp, letterSpacing = 1.2.sp)
+        Text("JR RADAR // " + if (active) "LIVE SWEEP • SYNCED TO SCAN ACTIVITY" else "STANDBY // READY TO ANALYZE", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = Color(0xFF68A98A), fontSize = 8.sp, letterSpacing = 1.0.sp)
         Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Color(0xFF153326))) {
             Box(Modifier.fillMaxWidth(progress.coerceIn(0f,1f)).fillMaxHeight().background(green))
         }
