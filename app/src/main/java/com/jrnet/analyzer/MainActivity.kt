@@ -471,6 +471,7 @@ html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#000;over
 <script>
 var player=null;
 var lastQuality="Belum dilaporkan";
+var qualityHistory=[];
 var playingMs=0, bufferingMs=0, stallCount=0, stalledMs=0, stalledTotalMs=0;
 var previousTime=0, previousWall=Date.now();
 function reportMetrics(){
@@ -493,7 +494,7 @@ function reportMetrics(){
   previousTime=current;
   try {
     JRBridge.onMetrics(JSON.stringify({
-      state:state, currentTime:current, quality:lastQuality,
+      state:state, currentTime:current, quality:lastQuality, qualities:qualityHistory.join(", "),
       playingMs:playingMs, bufferingMs:bufferingMs, stalledMs:stalledTotalMs, stalls:stallCount
     }));
   } catch(e) {}
@@ -506,11 +507,11 @@ function resetMetrics(){
 function onYouTubeIframeAPIReady(){
   player=new YT.Player('player',{
     width:'100%',height:'100%',videoId:'__VIDEO_ID__',
-    playerVars:{playsinline:1,controls:1,rel:0,origin:'https://www.youtube.com'},
+    playerVars:{autoplay:1,mute:1,playsinline:1,controls:1,rel:0,origin:'https://www.youtube.com'},
     events:{
-      onReady:function(){resetMetrics();},
+      onReady:function(){resetMetrics(); player.mute(); player.playVideo();},
       onStateChange:function(){},
-      onPlaybackQualityChange:function(event){lastQuality=event.data || 'Belum dilaporkan';},
+      onPlaybackQualityChange:function(event){lastQuality=event.data || 'Belum dilaporkan'; if(lastQuality!=='Belum dilaporkan' && qualityHistory.indexOf(lastQuality)===-1) qualityHistory.push(lastQuality);},
       onError:function(event){
         try { JRBridge.onMetrics(JSON.stringify({state:-2,error:event.data,quality:lastQuality,playingMs:playingMs,bufferingMs:bufferingMs,stalls:stallCount})); } catch(e) {}
       }
@@ -1444,8 +1445,8 @@ private fun loadTestHistory(context: Context): List<org.json.JSONObject> {
 @Composable
 private fun YoutubeLivePlaybackPanel() {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var urlInput by remember { mutableStateOf("") }
-    var videoId by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("https://youtu.be/nTbA7qrEsP0") }
+    var videoId by remember { mutableStateOf("nTbA7qrEsP0") }
     var loadError by remember { mutableStateOf<String?>(null) }
     var playerState by remember { mutableIntStateOf(-1) }
     var currentTime by remember { mutableFloatStateOf(0f) }
@@ -1455,6 +1456,7 @@ private fun YoutubeLivePlaybackPanel() {
     var stalledTotalMs by remember { mutableLongStateOf(0L) }
     var stalls by remember { mutableIntStateOf(0) }
     var measuring by remember { mutableStateOf(false) }
+    var autoMeasureStarted by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var result by remember { mutableStateOf<YoutubeLiveResult?>(null) }
     var webView by remember { mutableStateOf<WebView?>(null) }
@@ -1467,7 +1469,7 @@ private fun YoutubeLivePlaybackPanel() {
                 val data = try { org.json.JSONObject(json) } catch (_: Exception) { return }
                 val state = data.optInt("state", -1)
                 val time = data.optDouble("currentTime", 0.0).toFloat()
-                val quality = data.optString("quality", "Belum dilaporkan")
+                val quality = data.optString("qualities", "").ifBlank { data.optString("quality", "Belum dilaporkan") }
                 val played = data.optLong("playingMs", 0L)
                 val buffered = data.optLong("bufferingMs", 0L)
                 val stalled = data.optLong("stalledMs", 0L)
@@ -1537,6 +1539,14 @@ private fun YoutubeLivePlaybackPanel() {
         }
     }
 
+    LaunchedEffect(playerState, videoId) {
+        if (videoId.isNotBlank() && playerState == 1 && !autoMeasureStarted && !measuring) {
+            autoMeasureStarted = true
+            delay(1200)
+            if (playerState == 1 && !measuring) measuring = true
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             webView?.apply {
@@ -1584,6 +1594,8 @@ private fun YoutubeLivePlaybackPanel() {
                 } else {
                     videoId = parsed
                     loadedVideoId = ""
+                    autoMeasureStarted = false
+                    measuring = false
                     loadError = null
                     result = null
                     playerState = -1
@@ -1603,7 +1615,7 @@ private fun YoutubeLivePlaybackPanel() {
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        settings.mediaPlaybackRequiresUserGesture = true
+                        settings.mediaPlaybackRequiresUserGesture = false
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
                         webChromeClient = WebChromeClient()
@@ -1667,7 +1679,7 @@ private fun YoutubeLivePlaybackPanel() {
         }
         loadError?.let { Text(it, color = amber, fontSize = 10.sp) }
         Text(
-            "Cara tes: tempel link video, muat, tekan Play pada video, lalu tekan UKUR 30 DETIK. Untuk membandingkan 360p/720p/1080p, pilih kualitas secara manual dari menu pemutar sebelum setiap pengukuran. YouTube tidak mengizinkan aplikasi mengunci kualitas secara andal.",
+            "Video bawaan akan dicoba diputar otomatis dalam keadaan mute. Saat video mulai berjalan, tes adaptif 30 detik otomatis dimulai dan mencatat kualitas yang benar-benar dilaporkan YouTube. Jika autoplay diblokir, tekan Play; tes akan mulai otomatis. Untuk uji 360p/720p/1080p satu per satu, pilih kualitas secara manual di menu pemutar lalu ukur ulang. Aplikasi tidak dapat memaksa YouTube mengunci resolusi.",
             color = muted, fontSize = 9.sp
         )
     }
