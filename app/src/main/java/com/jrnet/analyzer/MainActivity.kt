@@ -712,7 +712,7 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
                     Text("JR", color = Color(0xFFB8FFE0), fontSize = 42.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
                     Text("NETWORK", color = green, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
                     if (active) {
-                        Text("\${(progress.coerceIn(0f, 1f) * 100f).toInt()}%", color = cyan, fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                        Text("${(progress.coerceIn(0f, 1f) * 100f).toInt()}%", color = cyan, fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
                         Text("SCAN PROGRESS", color = Color(0xFF9BDCC3), fontSize = 7.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                         Text("RADAR ACTIVE", color = Color(0xFF79BCA0), fontSize = 7.sp, letterSpacing = 1.sp)
                     } else {
