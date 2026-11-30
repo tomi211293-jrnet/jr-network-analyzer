@@ -621,6 +621,49 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
             }
             Text(if (active) "● LIVE" else "● READY", color = if (active) green.copy(alpha = pulse) else muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
         }
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val radarSweep by rememberInfiniteTransition(label = "jr-radar-sweep").animateFloat(
+                initialValue = 0f, targetValue = 360f,
+                animationSpec = infiniteRepeatable(tween(if (active) 2200 else 6500, easing = LinearEasing), RepeatMode.Restart),
+                label = "radar-angle"
+            )
+            Box(Modifier.size(218.dp).clip(CircleShape).background(Color(0xFF061A20)).border(1.dp, green.copy(alpha = .65f), CircleShape), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize().padding(5.dp)) {
+                    val c = center
+                    val r = size.minDimension / 2f
+                    drawCircle(Color(0xFF0A302A), radius = r)
+                    for (scale in listOf(.25f, .5f, .75f, 1f)) {
+                        drawCircle(color = green.copy(alpha = if (scale == 1f) .65f else .23f), radius = r * scale, style = Stroke(width = 1.dp.toPx()))
+                    }
+                    drawLine(green.copy(alpha = .24f), androidx.compose.ui.geometry.Offset(c.x-r,c.y), androidx.compose.ui.geometry.Offset(c.x+r,c.y), 1.dp.toPx())
+                    drawLine(green.copy(alpha = .24f), androidx.compose.ui.geometry.Offset(c.x,c.y-r), androidx.compose.ui.geometry.Offset(c.x,c.y+r), 1.dp.toPx())
+                    androidx.compose.ui.graphics.drawscope.rotate(radarSweep, c) {
+                        drawArc(
+                            brush = Brush.sweepGradient(listOf(Color.Transparent, green.copy(alpha = .04f), green.copy(alpha = .42f), Color.Transparent)),
+                            startAngle = 0f, sweepAngle = 72f, useCenter = true,
+                            topLeft = androidx.compose.ui.geometry.Offset(c.x-r,c.y-r),
+                            size = androidx.compose.ui.geometry.Size(r*2,r*2)
+                        )
+                        drawLine(green.copy(alpha = .95f), c, androidx.compose.ui.geometry.Offset(c.x, c.y-r), 2.dp.toPx())
+                    }
+                    val dots = listOf(
+                        androidx.compose.ui.geometry.Offset(c.x + r*.55f, c.y-r*.35f),
+                        androidx.compose.ui.geometry.Offset(c.x-r*.42f, c.y+r*.48f),
+                        androidx.compose.ui.geometry.Offset(c.x+r*.12f, c.y+r*.72f)
+                    )
+                    dots.forEachIndexed { index, point ->
+                        drawCircle(if (active && index == 0) amber else green, radius = 3.dp.toPx(), center = point)
+                        drawCircle(green.copy(alpha = .24f), radius = 7.dp.toPx(), center = point, style = Stroke(1.dp.toPx()))
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Text("JR", color = Color(0xFFB8FFE0), fontSize = 42.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                    Text("NETWORK", color = green, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
+                    Text(if (active) "RADAR ACTIVE" else "RADAR STANDBY", color = Color(0xFF79BCA0), fontSize = 7.sp, letterSpacing = 1.sp)
+                }
+            }
+        }
+        Text("JR RADAR // " + if (active) "SIGNAL ANALYSIS IN PROGRESS" else "READY TO ANALYZE", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = Color(0xFF68A98A), fontSize = 8.sp, letterSpacing = 1.2.sp)
         Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Color(0xFF153326))) {
             Box(Modifier.fillMaxWidth(progress.coerceIn(0f,1f)).fillMaxHeight().background(green))
         }
