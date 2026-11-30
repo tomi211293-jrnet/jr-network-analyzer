@@ -1232,6 +1232,17 @@ private fun HistoryPanel(records: List<org.json.JSONObject>) {
                     Text(item.optString("time"), color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Text(item.optString("status"), color = if (item.optString("status") == "SELESAI") green else amber, fontSize = 9.sp)
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF101D2B)).padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Wifi, null, tint = cyan, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Column {
+                        Text("WI-FI", color = muted, fontSize = 8.sp, letterSpacing = 1.sp)
+                        Text(item.optString("ssid").takeIf { it.isNotBlank() } ?: "SSID tidak tersedia", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Metric("PING AVG", item.optString("ping"), "ms", cyan, Modifier.weight(1f))
                     Metric("LOSS", item.optString("loss"), "%", amber, Modifier.weight(1f))
