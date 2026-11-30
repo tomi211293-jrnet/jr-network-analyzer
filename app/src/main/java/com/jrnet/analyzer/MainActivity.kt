@@ -421,6 +421,8 @@ private fun AnalyzerScreen() {
     var fullTestProgress by remember { mutableFloatStateOf(0f) }
     var fullTestStage by remember { mutableStateOf("READY // ONE-TAP TEST") }
     var fullTestError by remember { mutableStateOf<String?>(null) }
+    var fullTestLog by remember { mutableStateOf(listOf<String>()) }
+    var fullTestDone by remember { mutableStateOf(false) }
 
     LaunchedEffect(scanning) {
         if (scanning) {
@@ -512,40 +514,50 @@ private fun AnalyzerScreen() {
         if (fullTestRunning) {
             fullTestProgress = 0f
             fullTestError = null
+            fullTestLog = emptyList()
+            fullTestDone = false
             speedResult = null; lanResult = null; pingSummary = null; traceHops = emptyList(); qReport = null; qSamples = emptyList()
-            try {
-                fullTestStage = "01/06 // NETWORK & DNS DIAGNOSTICS"
-                report = runNetworkDiagnostics(context) { fullTestStage = "01/06 // $it" }
-                fullTestProgress = 1f / 6f
-
-                fullTestStage = "02/06 // PING & LATENCY"
-                pingSummary = runAdvancedPing(pingTarget) { _, s -> fullTestStage = "02/06 // $s" }
-                fullTestProgress = 2f / 6f
-
-                fullTestStage = "03/06 // TRACEROUTE"
-                traceHops = runTraceRoute(pingTarget) { _, s -> fullTestStage = "03/06 // $s" }
-                fullTestProgress = 3f / 6f
-
-                fullTestStage = "04/06 // DOWNLOAD & UPLOAD"
-                speedResult = runSpeedTest { s, p, mbps -> fullTestStage = "04/06 // $s"; speedProgress = 0.5f + p * 0.5f; liveSpeed = mbps }
-                speedProgress = 1f
-                fullTestProgress = 4f / 6f
-
-                fullTestStage = "05/06 // LAN DEVICE SCAN"
-                lanResult = runLanScan(context) { done, total, s -> fullTestStage = "05/06 // $s"; lanProgress = if(total>0) done.toFloat()/total else 0f }
-                lanProgress = 1f
-                fullTestProgress = 5f / 6f
-
-                fullTestStage = "06/06 // NETWORK QUALITY 30 SEC"
-                qReport = monitorQuality(30) { n, v -> qSamples = qSamples + v; qProgress = n / 30f; qStatus = "MONITORING // $n/30" }
-                qStatus = "COMPLETE // ${qReport?.received}/30 REPLY"
-                qProgress = 1f
-                fullTestProgress = 1f
-                fullTestStage = "FULL TEST COMPLETE // REPORT READY"
-            } catch (e: Exception) {
-                fullTestError = e.message ?: e.javaClass.simpleName
-                fullTestStage = "TEST STOPPED // CHECK FAILED STEP"
+            val failures = mutableListOf<String>()
+            suspend fun runStep(label: String, fraction: Float, action: suspend () -> Unit) {
+                fullTestStage = label
+                fullTestLog = (fullTestLog + "> " + label).takeLast(8)
+                try {
+                    action()
+                    fullTestLog = (fullTestLog + "[OK] " + label).takeLast(8)
+                } catch (e: Exception) {
+                    val reason = e.message ?: e.javaClass.simpleName
+                    failures.add(label + ": " + reason)
+                    fullTestLog = (fullTestLog + "[FAIL] " + label + " // " + reason).takeLast(8)
+                }
+                fullTestProgress = fraction
             }
+            runStep("01/06 // NETWORK & DNS", 1f/6f) {
+                report = runNetworkDiagnostics(context) { fullTestStage = "01/06 // " + it }
+            }
+            runStep("02/06 // PING & LATENCY", 2f/6f) {
+                pingSummary = runAdvancedPing(pingTarget) { _, current -> fullTestStage = "02/06 // " + current }
+            }
+            runStep("03/06 // TRACEROUTE", 3f/6f) {
+                traceHops = runTraceRoute(pingTarget) { _, current -> fullTestStage = "03/06 // " + current }
+            }
+            runStep("04/06 // DOWNLOAD & UPLOAD", 4f/6f) {
+                speedResult = runSpeedTest { current, p, mbps -> fullTestStage = "04/06 // " + current; speedProgress = 0.5f + p * 0.5f; liveSpeed = mbps }
+                speedProgress = 1f
+            }
+            runStep("05/06 // LAN DEVICE SCAN", 5f/6f) {
+                lanResult = runLanScan(context) { done, total, current -> fullTestStage = "05/06 // " + current; lanProgress = if(total>0) done.toFloat()/total else 0f }
+                lanProgress = 1f
+            }
+            runStep("06/06 // NETWORK QUALITY 30 SEC", 1f) {
+                qReport = monitorQuality(30) { n, sample -> qSamples = qSamples + sample; qProgress = n / 30f; qStatus = "MONITORING // " + n + "/30" }
+                qStatus = "COMPLETE // " + (qReport?.received ?: 0) + "/30 REPLY"
+                qProgress = 1f
+            }
+            fullTestError = failures.takeIf { it.isNotEmpty() }?.joinToString("\n")
+            fullTestDone = true
+            fullTestStage = if (failures.isEmpty()) "SCAN COMPLETE // REPORT GENERATED" else "SCAN COMPLETE // SOME TESTS NEED ATTENTION"
+            fullTestLog = (fullTestLog + if (failures.isEmpty()) "[SYSTEM] ALL MODULES COMPLETE" else "[SYSTEM] " + failures.size + " MODULE(S) NEED REVIEW").takeLast(8)
+            fullTestProgress = 1f
             fullTestRunning = false
         }
     }
@@ -573,7 +585,8 @@ private fun AnalyzerScreen() {
                 Column(Modifier.weight(1f).fillMaxWidth()) {
                     androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item { Header() }
-                        item { OneTapTestPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestError) { if (!fullTestRunning) fullTestRunning = true } }
+                        item { CyberScanPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestLog, fullTestError) { if (!fullTestRunning) fullTestRunning = true } }
+                        if (fullTestDone) item { FullTestReportPanel(report, pingSummary, speedResult, lanResult, qReport, traceHops, fullTestError) }
                         item { NetworkCard(report) }
                         item { ScanPanel(scanning, progress, stage) { if (!scanning) scanning = true } }
                         report?.let { live -> item { ResultsPreview(live) } }
@@ -595,22 +608,83 @@ private fun AnalyzerScreen() {
 
 
 @Composable
-private fun OneTapTestPanel(active:Boolean, progress:Float, stage:String, error:String?, start:()->Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Brush.verticalGradient(listOf(Color(0xFF102B35), Color(0xFF091522)))).border(1.dp, green.copy(alpha=.4f), RoundedCornerShape(20.dp)).padding(16.dp), verticalArrangement=Arrangement.spacedBy(9.dp)) {
-        Text("ONE-TAP FULL NETWORK TEST", color=green, fontSize=12.sp, fontWeight=FontWeight.Black, letterSpacing=1.sp)
-        Text("Jalankan semua pemeriksaan otomatis dalam satu kali klik.", color=muted, fontSize=10.sp)
-        if(active) {
-            Text("${(progress*100).toInt()}%", color=cyan, fontSize=27.sp, fontWeight=FontWeight.Black)
-            LinearProgressIndicator(progress={progress}, modifier=Modifier.fillMaxWidth(), color=green)
-            Text(stage, color=green, fontSize=10.sp)
-        } else {
-            Text(stage, color=if(error!=null) amber else muted, fontSize=10.sp)
-            if(error!=null) Text("Detail: $error. Tahap berikutnya belum dijalankan.", color=amber, fontSize=10.sp)
-            Button(start, modifier=Modifier.fillMaxWidth().height(52.dp), colors=ButtonDefaults.buttonColors(containerColor=green, contentColor=Color(0xFF04101B))) {
-                Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text("MULAI TES KESELURUHAN", fontWeight=FontWeight.Black)
+private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs: List<String>, error: String?, start: () -> Unit) {
+    val transition = rememberInfiniteTransition(label = "cyber-pulse")
+    val pulse by transition.animateFloat(initialValue = 0.35f, targetValue = 1f, animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse), label = "pulse")
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF030A08)).border(1.dp, green.copy(alpha = .55f), RoundedCornerShape(20.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Terminal, null, tint = green)
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text("JR NET // CYBER TERMINAL", color = green, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.1.sp)
+                Text("AUTOMATED NETWORK DIAGNOSTICS", color = Color(0xFF68A98A), fontSize = 8.sp)
             }
+            Text(if (active) "● LIVE" else "● READY", color = if (active) green.copy(alpha = pulse) else muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
         }
-        Text("Urutan: koneksi/DNS → ping → traceroute → speed test → LAN scan → monitor kualitas 30 detik. Speed test memakai sekitar 15 MB data.", color=muted, fontSize=9.sp)
+        Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Color(0xFF153326))) {
+            Box(Modifier.fillMaxWidth(progress.coerceIn(0f,1f)).fillMaxHeight().background(green))
+        }
+        Text(if (active) "SCANNING " + (progress*100).toInt() + "%  //  " + stage else stage, color = green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF07140F)).padding(11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text("root@jr-analyzer:~# ./full_scan --all", color = Color(0xFF8BE8B5), fontSize = 9.sp)
+            if (logs.isEmpty()) Text("SYSTEM READY. WAITING FOR SCAN COMMAND...", color = Color(0xFF4D8D6B), fontSize = 9.sp)
+            logs.takeLast(7).forEach { line ->
+                Text(line, color = if (line.startsWith("[FAIL]")) amber else if (line.startsWith("[OK]") || line.startsWith("[SYSTEM]")) green else Color(0xFF80BFA0), fontSize = 9.sp)
+            }
+            if (active) Text("▌", color = green.copy(alpha = pulse), fontSize = 12.sp, fontWeight = FontWeight.Black)
+        }
+        if (!active) {
+            if (error != null) Text("PERLU DIPERIKSA:\n" + error, color = amber, fontSize = 9.sp)
+            Button(start, modifier = Modifier.fillMaxWidth().height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = green, contentColor = Color(0xFF031009))) {
+                Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text(if (logs.isEmpty()) "MULAI CYBER SCAN" else "SCAN ULANG SEMUA", fontWeight = FontWeight.Black, letterSpacing = .7.sp)
+            }
+        } else {
+            Text("MODULE EXECUTION IN PROGRESS // PLEASE WAIT", color = Color(0xFF68A98A), fontSize = 8.sp)
+        }
+        Text("6 modul: koneksi/DNS • ping • traceroute • speed test • LAN scan • monitor 30 detik. Pemakaian data speed test sekitar 15 MB.", color = muted, fontSize = 9.sp)
+    }
+}
+
+@Composable
+private fun FullTestReportPanel(report: NetworkSnapshot?, ping: PingSummary?, speed: SpeedTestResult?, lan: LanScanResult?, quality: QReport?, hops: List<TraceHop>, errors: String?) {
+    val good = green
+    val warning = amber
+    fun pingGrade(ms: Long?): String = when { ms == null -> "BELUM TERUKUR"; ms < 20 -> "SANGAT BAIK"; ms < 50 -> "BAIK"; ms < 100 -> "CUKUP"; else -> "TINGGI" }
+    val internetOk = report?.internetAvailable == true && report.dnsMs != null
+    val qLoss = quality?.let { (it.sent - it.received) * 100 / it.sent.coerceAtLeast(1) }
+    val gameOk = quality != null && (quality.avg ?: 999) < 50 && (quality.jitter ?: 999) < 15 && (qLoss ?: 100) == 0
+    val gameWarn = quality != null && (quality.avg ?: 999) < 100 && (quality.jitter ?: 999) < 30 && (qLoss ?: 100) <= 2
+    val routeOk = hops.any { it.address != "*" }
+    val score = listOf(internetOk, gameOk, speed != null, lan != null, routeOk).count { it } * 20
+    val overall = if (score >= 80 && errors == null) "JARINGAN DALAM KONDISI BAIK" else if (score >= 40) "JARINGAN PERLU DIPANTAU" else "BANYAK TES PERLU DIPERIKSA"
+    @Composable fun ResultRow(title: String, detail: String, status: String, positive: Boolean) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (positive) Icons.Default.CheckCircle else Icons.Default.Warning, null, tint = if (positive) good else warning, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) { Text(title, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold); Text(detail, color = muted, fontSize = 9.sp) }
+            Text(status, color = if (positive) good else warning, fontSize = 8.sp, fontWeight = FontWeight.Black)
+        }
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(card).border(1.dp, cyan.copy(alpha=.35f), RoundedCornerShape(20.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Assessment, null, tint = cyan)
+            Spacer(Modifier.width(8.dp))
+            Text("FINAL NETWORK REPORT", color = cyan, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(score.toString(), color = if (score >= 80) good else warning, fontSize = 34.sp, fontWeight = FontWeight.Black)
+            Text(" / 100  HEALTH SCORE", color = muted, fontSize = 9.sp, modifier = Modifier.padding(bottom = 6.dp, start = 5.dp))
+        }
+        Text(overall, color = if (score >= 80) good else warning, fontSize = 12.sp, fontWeight = FontWeight.Black)
+        Divider(color = Color(0xFF20364D))
+        ResultRow("Jalur jaringan", if (hops.isEmpty()) "Traceroute belum berhasil memperoleh hop" else hops.size.toString() + " hop terpantau; bukan pemeriksaan keamanan siber", if (routeOk) "TERPANTAU" else "PERIKSA", routeOk)
+        ResultRow("Internet & DNS", if (report == null) "Hasil koneksi belum tersedia" else if (report.internetAvailable) "TCP internet aktif • DNS " + (report.dnsMs?.toString() ?: "--") + " ms" else "Koneksi internet atau DNS bermasalah", if (internetOk) "LANCAR" else "GANGGUAN", internetOk)
+        ResultRow("Gaming & real-time", if (quality == null) "Monitor kualitas belum selesai" else "Ping rata-rata " + (quality.avg?.toString() ?: "--") + " ms • jitter " + (quality.jitter?.toString() ?: "--") + " ms • loss " + (qLoss ?: 100) + "%", when { gameOk -> "SANGAT BAIK"; gameWarn -> "CUKUP"; else -> "PERIKSA" }, gameOk)
+        ResultRow("Kecepatan internet", if (speed == null) "Speed test belum berhasil" else "Download " + String.format(java.util.Locale.US, "%.2f", speed.downloadMbps) + " Mbps • Upload " + String.format(java.util.Locale.US, "%.2f", speed.uploadMbps) + " Mbps", if (speed != null) "TERUKUR" else "GAGAL", speed != null)
+        ResultRow("Perangkat LAN", if (lan == null) "Pemindaian LAN belum berhasil" else lan.hosts.size.toString() + " perangkat merespons di " + lan.subnet, if (lan != null) "SELESAI" else "PERIKSA", lan != null)
+        if (ping != null) Text("Ping target " + ping.target + ": " + pingGrade(ping.avgMs) + " (" + (ping.avgMs?.toString() ?: "--") + " ms), loss " + ((ping.sent-ping.received)*100/ping.sent.coerceAtLeast(1)) + "%.", color = muted, fontSize = 9.sp)
+        if (errors != null) Text("CATATAN PEMERIKSAAN:\n" + errors, color = warning, fontSize = 9.sp)
+        Text("Catatan: status gaming memakai tes 30 detik ke 1.1.1.1, bukan server game tertentu. Kecepatan dinilai sebagai hasil ukur, bukan dibandingkan paket ISP karena batas paket belum diatur. 'Jalur terpantau' bukan jaminan keamanan jaringan.", color = muted, fontSize = 9.sp)
     }
 }
 
