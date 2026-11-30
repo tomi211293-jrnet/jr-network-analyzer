@@ -629,20 +629,6 @@ private fun AnalyzerScreen() {
 
 
     LaunchedEffect(speedTesting) {
-    LaunchedEffect(youtubeTesting) {
-        if (youtubeTesting) {
-            youtubeResult = null
-            youtubeProgress = 0f
-            youtubeLiveMbps = 0.0
-            try {
-                youtubeResult = runYoutubeStreamingTest { current, p, mbps -> youtubeStage = current; youtubeProgress = p; youtubeLiveMbps = mbps }
-                youtubeResult?.let { saveYoutubeHistory(context, it, testSsid) }
-                youtubeProgress = 1f
-                youtubeStage = "TEST COMPLETE // ESTIMASI SIAP STREAMING"
-            } catch (e: Exception) { youtubeStage = "TEST FAILED // " + (e.message ?: e.javaClass.simpleName) }
-            youtubeTesting = false
-        }
-    }
         if (speedTesting) {
             speedResult = null
             speedProgress = 0f
@@ -659,6 +645,27 @@ private fun AnalyzerScreen() {
                 speedStage = "TEST FAILED // " + (e.message ?: e.javaClass.simpleName)
             }
             speedTesting = false
+        }
+    }
+
+    LaunchedEffect(youtubeTesting) {
+        if (youtubeTesting) {
+            youtubeResult = null
+            youtubeProgress = 0f
+            youtubeLiveMbps = 0.0
+            try {
+                youtubeResult = runYoutubeStreamingTest { current, p, mbps ->
+                    youtubeStage = current
+                    youtubeProgress = p
+                    youtubeLiveMbps = mbps
+                }
+                youtubeResult?.let { saveYoutubeHistory(context, it, testSsid) }
+                youtubeProgress = 1f
+                youtubeStage = "TEST COMPLETE // ESTIMASI SIAP STREAMING"
+            } catch (e: Exception) {
+                youtubeStage = "TEST FAILED // " + (e.message ?: e.javaClass.simpleName)
+            }
+            youtubeTesting = false
         }
     }
 
