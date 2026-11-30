@@ -435,32 +435,49 @@ private suspend fun runYoutubeStreamingTest(onUpdate: (String, Float, Double) ->
     val levels = listOf(Triple("360p", 1.5, 1), Triple("720p", 5.0, 2), Triple("1080p", 8.0, 3))
     val results = mutableListOf<YoutubeLevelResult>()
     val buffer = ByteArray(64 * 1024)
+    // Use public static test files; the previous Cloudflare endpoint can reject app requests with HTTP 403.
+    val testServers = listOf(
+        "https://proof.ovh.net/files/10Mb.dat",
+        "https://speedtest.tele2.net/10MB.zip"
+    )
     levels.forEachIndexed { index, level ->
         onUpdate("UJI STREAMING // ${level.first}", index / 3f, 0.0)
-        val connection = URL("https://speed.cloudflare.com/__down?bytes=12582912&cache=" + System.nanoTime()).openConnection() as HttpURLConnection
         var received = 0L
         val started = System.nanoTime()
-        try {
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 12000
-            connection.readTimeout = 7000
-            connection.useCaches = false
-            connection.setRequestProperty("Cache-Control", "no-cache")
-            val code = connection.responseCode
-            if (code !in 200..299) throw IllegalStateException("Server uji HTTP " + code)
-            connection.inputStream.use { input ->
-                while ((System.nanoTime() - started) < 5_000_000_000L && received < 12L * 1024L * 1024L) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    received += count
-                    val elapsed = (System.nanoTime() - started).coerceAtLeast(1L) / 1_000_000_000.0
-                    onUpdate("UJI STREAMING // ${level.first}", ((index + (elapsed / 5.0).coerceIn(0.0, 1.0)) / 3.0).toFloat(), received * 8.0 / elapsed / 1_000_000.0)
+        var lastError: Exception? = null
+        for (server in testServers) {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(server).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15000
+                    readTimeout = 10000
+                    useCaches = false
+                    setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("User-Agent", "JR-Network-Analyzer/1.0 (Android)")
+                    setRequestProperty("Accept", "*/*")
                 }
+                val code = connection.responseCode
+                if (code !in 200..299) throw IllegalStateException("HTTP $code dari server uji")
+                connection.inputStream.use { input ->
+                    while ((System.nanoTime() - started) < 5_000_000_000L && received < 10L * 1024L * 1024L) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        received += count
+                        val elapsed = (System.nanoTime() - started).coerceAtLeast(1L) / 1_000_000_000.0
+                        onUpdate("UJI STREAMING // ${level.first}", ((index + (elapsed / 5.0).coerceIn(0.0, 1.0)) / 3.0).toFloat(), received * 8.0 / elapsed / 1_000_000.0)
+                    }
+                }
+                if (received > 0L) break
+            } catch (e: Exception) {
+                lastError = e
+            } finally {
+                connection?.disconnect()
             }
-        } finally { connection.disconnect() }
+        }
+        if (received == 0L) throw IllegalStateException("Semua server uji gagal untuk ${level.first}: ${lastError?.message ?: "tidak ada data"}")
         val seconds = ((System.nanoTime() - started).coerceAtLeast(1L) / 1_000_000_000.0).coerceAtLeast(.1)
         val measured = received * 8.0 / seconds / 1_000_000.0
-        if (received == 0L) throw IllegalStateException("Tidak ada data diterima saat uji ${level.first}")
         val score = ((measured / level.second) * 100.0).toInt().coerceIn(0, 100)
         results.add(YoutubeLevelResult(level.first, level.second, measured, score))
         onUpdate("SELESAI // ${level.first}", (index + 1) / 3f, measured)
