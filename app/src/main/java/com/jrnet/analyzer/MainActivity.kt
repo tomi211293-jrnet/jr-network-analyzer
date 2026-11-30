@@ -3,6 +3,12 @@ package com.jrnet.analyzer
 import android.os.Bundle
 import android.os.SystemClock
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.LinkProperties
@@ -51,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -429,6 +436,97 @@ private suspend fun runTraceRoute(targetInput: String, onProgress: (Int, String)
 
 private data class SpeedTestResult(val downloadMbps: Double, val uploadMbps: Double, val downloadBytes: Long, val uploadBytes: Long, val durationSeconds: Double)
 private data class YoutubeLevelResult(val label: String, val requiredMbps: Double, val measuredMbps: Double, val score: Int)
+
+
+private fun extractYoutubeVideoId(input: String): String? {
+    val value = input.trim()
+    if (Regex("^[A-Za-z0-9_-]{11}$").matches(value)) return value
+    val patterns = listOf(
+        Regex("(?:youtu\\\\.be/)([A-Za-z0-9_-]{11})"),
+        Regex("(?:youtube\\\\.com|m\\\\.youtube\\\\.com)/(?:watch\\\\?(?:[^#]*&)?v=|embed/|shorts/)([A-Za-z0-9_-]{11})")
+    )
+    return patterns.firstNotNullOfOrNull { it.find(value)?.groupValues?.getOrNull(1) }
+}
+
+private data class YoutubeLiveResult(
+    val videoId: String,
+    val smoothness: Int,
+    val playingSeconds: Int,
+    val bufferingSeconds: Double,
+    val stalls: Int,
+    val reportedQuality: String
+)
+
+private fun youtubePlayerHtml(videoId: String): String = """
+<!doctype html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<style>
+html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}
+</style>
+</head>
+<body>
+<div id="player"></div>
+<script>
+var player=null;
+var lastQuality="Belum dilaporkan";
+var playingMs=0, bufferingMs=0, stallCount=0, stalledMs=0;
+var previousTime=0, previousWall=Date.now();
+function reportMetrics(){
+  if(!player) return;
+  var now=Date.now();
+  var delta=Math.min(1000,Math.max(0,now-previousWall));
+  previousWall=now;
+  var state=-1, current=0;
+  try { state=player.getPlayerState(); current=player.getCurrentTime(); } catch(e) {}
+  if(state===1){
+    playingMs+=delta;
+    if(current<=previousTime+0.02) stalledMs+=delta;
+    else { if(stalledMs>=1500) stallCount++; stalledMs=0; }
+  } else if(state===3) {
+    bufferingMs+=delta;
+    stalledMs=0;
+  } else {
+    stalledMs=0;
+  }
+  previousTime=current;
+  try {
+    JRBridge.onMetrics(JSON.stringify({
+      state:state, currentTime:current, quality:lastQuality,
+      playingMs:playingMs, bufferingMs:bufferingMs, stalls:stallCount
+    }));
+  } catch(e) {}
+}
+function resetMetrics(){
+  playingMs=0; bufferingMs=0; stallCount=0; stalledMs=0;
+  previousTime=player ? player.getCurrentTime() : 0;
+  previousWall=Date.now();
+}
+function onYouTubeIframeAPIReady(){
+  player=new YT.Player('player',{
+    width:'100%',height:'100%',videoId:'__VIDEO_ID__',
+    playerVars:{playsinline:1,controls:1,rel:0,origin:'https://www.youtube.com'},
+    events:{
+      onReady:function(){resetMetrics();},
+      onStateChange:function(){},
+      onPlaybackQualityChange:function(event){lastQuality=event.data || 'Belum dilaporkan';},
+      onError:function(event){
+        try { JRBridge.onMetrics(JSON.stringify({state:-2,error:event.data,quality:lastQuality,playingMs:playingMs,bufferingMs:bufferingMs,stalls:stallCount})); } catch(e) {}
+      }
+    }
+  });
+}
+var tag=document.createElement('script');
+tag.src='https://www.youtube.com/iframe_api';
+document.head.appendChild(tag);
+setInterval(reportMetrics,500);
+window.jrResetMetrics=resetMetrics;
+</script>
+</body>
+</html>
+""".replace("__VIDEO_ID__", videoId)
+
 private data class YoutubeTestResult(val levels: List<YoutubeLevelResult>, val overallScore: Int, val stability: String)
 
 private suspend fun runYoutubeStreamingTest(onUpdate: (String, Float, Double) -> Unit): YoutubeTestResult = withContext(Dispatchers.IO) {
@@ -815,7 +913,7 @@ private fun AnalyzerScreen() {
                 qStatus = "COMPLETE // " + (qReport?.received ?: 0) + "/30 REPLY"
                 qProgress = 1f
             }
-            runStep("07/08 // YOUTUBE STREAMING 360p / 720p / 1080p", 7f/8f) {
+            runStep("07/08 // ESTIMASI BANDWIDTH STREAMING", 7f/8f) {
                 youtubeResult = runYoutubeStreamingTest { current, p, mbps ->
                     fullTestStage = "07/08 // " + current
                     fullTestLastActivity = SystemClock.elapsedRealtime()
@@ -893,7 +991,8 @@ private fun AnalyzerScreen() {
                                 item { Text("DNS saat ini diperiksa otomatis dalam Network Diagnostics (resolver sistem). Tes DNS khusus dengan pemilihan server akan menjadi modul lanjutan.", color = muted, fontSize = 10.sp) }
                             }
                             4 -> {
-                                item { Section("JR YOUTUBE STREAMING TEST", "Estimasi kesiapan jaringan untuk video") }
+                                item { Section("JR YOUTUBE STREAMING TEST", "Pemutaran langsung + estimasi kapasitas jaringan") }
+                                item { YoutubeLivePlaybackPanel() }
                                 item { YoutubeStreamingPanel(youtubeTesting, youtubeProgress, youtubeStage, youtubeLiveMbps, youtubeResult) { if (!youtubeTesting) { testSsid = readWifiSsid(context); youtubeTesting = true } } }
                             }
                             5 -> {
@@ -1082,7 +1181,7 @@ private fun FullTestReportPanel(report: NetworkSnapshot?, ping: PingSummary?, sp
         ResultRow("Gaming & real-time", if (quality == null) "Monitor kualitas belum selesai" else "Ping rata-rata " + (quality.avg?.toString() ?: "--") + " ms • jitter " + (quality.jitter?.toString() ?: "--") + " ms • loss " + (qLoss ?: 100) + "%", when { gameOk -> "SANGAT BAIK"; gameWarn -> "CUKUP"; else -> "PERIKSA" }, gameOk)
         ResultRow("Kecepatan internet", if (speed == null) "Speed test belum berhasil" else "Download " + String.format(java.util.Locale.US, "%.2f", speed.downloadMbps) + " Mbps • Upload " + String.format(java.util.Locale.US, "%.2f", speed.uploadMbps) + " Mbps", if (speed != null) "TERUKUR" else "GAGAL", speed != null)
         ResultRow("Perangkat LAN", if (lan == null) "Pemindaian LAN belum berhasil" else lan.respondingCount.toString() + " host membuka port uji TCP di " + lan.subnet + "; gateway route ditampilkan terpisah", if (lan != null) "SCAN SELESAI" else "PERIKSA", lan != null)
-        ResultRow("Estimasi streaming video", if (youtube == null) "Tes streaming tidak berhasil; lihat catatan pemeriksaan" else "360p " + youtube.levels.getOrNull(0)?.score + "% • 720p " + youtube.levels.getOrNull(1)?.score + "% • 1080p " + youtube.levels.getOrNull(2)?.score + "% • " + youtube.stability, if (youtube != null) "TERUKUR" else "TIDAK TERSEDIA", youtube != null)
+        ResultRow("Estimasi kapasitas streaming", if (youtube == null) "Estimasi bandwidth belum berhasil; tes YouTube langsung tersedia di tab YouTube" else "Perkiraan kapasitas: 360p " + youtube.levels.getOrNull(0)?.score + "% • 720p " + youtube.levels.getOrNull(1)?.score + "% • 1080p " + youtube.levels.getOrNull(2)?.score + "% • " + youtube.stability, if (youtube != null) "ESTIMASI" else "TIDAK TERSEDIA", youtube != null)
         if (ping != null) Text("Ping target " + ping.target + ": " + pingGrade(ping.avgMs) + " (" + (ping.avgMs?.toString() ?: "--") + " ms), loss " + ((ping.sent-ping.received)*100/ping.sent.coerceAtLeast(1)) + "%.", color = muted, fontSize = 9.sp)
         if (errors != null) Text("CATATAN PEMERIKSAAN:\n" + errors, color = warning, fontSize = 9.sp)
         Text("Catatan: status gaming memakai tes 30 detik ke 1.1.1.1, bukan server game tertentu. Kecepatan dinilai sebagai hasil ukur, bukan dibandingkan paket ISP karena batas paket belum diatur. 'Jalur terpantau' bukan jaminan keamanan jaringan.", color = muted, fontSize = 9.sp)
@@ -1341,6 +1440,235 @@ private fun loadTestHistory(context: Context): List<org.json.JSONObject> {
     } catch (_: Exception) { emptyList() }
 }
 
+
+@Composable
+private fun YoutubeLivePlaybackPanel() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var urlInput by remember { mutableStateOf("") }
+    var videoId by remember { mutableStateOf("") }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var playerState by remember { mutableIntStateOf(-1) }
+    var currentTime by remember { mutableFloatStateOf(0f) }
+    var reportedQuality by remember { mutableStateOf("Belum dilaporkan") }
+    var playingMs by remember { mutableLongStateOf(0L) }
+    var bufferingMs by remember { mutableLongStateOf(0L) }
+    var stalls by remember { mutableIntStateOf(0) }
+    var measuring by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var result by remember { mutableStateOf<YoutubeLiveResult?>(null) }
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var loadedVideoId by remember { mutableStateOf("") }
+
+    val bridge = remember {
+        object {
+            @JavascriptInterface
+            fun onMetrics(json: String) {
+                val data = try { org.json.JSONObject(json) } catch (_: Exception) { return }
+                val state = data.optInt("state", -1)
+                val time = data.optDouble("currentTime", 0.0).toFloat()
+                val quality = data.optString("quality", "Belum dilaporkan")
+                val played = data.optLong("playingMs", 0L)
+                val buffered = data.optLong("bufferingMs", 0L)
+                val stallCount = data.optInt("stalls", 0)
+                val errorCode = data.optInt("error", 0)
+                Handler(Looper.getMainLooper()).post {
+                    playerState = state
+                    currentTime = time
+                    reportedQuality = quality
+                    playingMs = played
+                    bufferingMs = buffered
+                    stalls = stallCount
+                    if (state == -2) loadError = "YouTube menolak video ini (kode " + errorCode + "). Coba video lain yang mengizinkan pemutaran sematan."
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(measuring) {
+        if (measuring) {
+            progress = 0f
+            result = null
+            webView?.evaluateJavascript("window.jrResetMetrics && window.jrResetMetrics()", null)
+            delay(300)
+            for (second in 1..30) {
+                delay(1000)
+                progress = second / 30f
+            }
+            measuring = false
+            val played = playingMs
+            val buffered = bufferingMs
+            if (played < 15000L) {
+                loadError = "Pengukuran belum valid: video harus benar-benar diputar setidaknya 15 detik. Tekan Play lalu ulangi pengukuran."
+            } else {
+                val totalActive = (played + buffered).coerceAtLeast(1L)
+                val score = ((played.toDouble() / totalActive.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                val measured = YoutubeLiveResult(
+                    videoId = videoId,
+                    smoothness = score,
+                    playingSeconds = (played / 1000L).toInt(),
+                    bufferingSeconds = buffered / 1000.0,
+                    stalls = stalls,
+                    reportedQuality = reportedQuality
+                )
+                result = measured
+                val old = try {
+                    org.json.JSONArray(context.getSharedPreferences("jr_network_analyzer", Context.MODE_PRIVATE).getString("history", "[]") ?: "[]")
+                } catch (_: Exception) { org.json.JSONArray() }
+                val entry = org.json.JSONObject()
+                    .put("kind", "YOUTUBE_LIVE")
+                    .put("time", java.text.SimpleDateFormat("dd MMM yyyy • HH:mm", java.util.Locale("id", "ID")).format(java.util.Date()))
+                    .put("ssid", readWifiSsid(context))
+                    .put("videoId", measured.videoId)
+                    .put("ytLiveScore", measured.smoothness)
+                    .put("ytPlayedSec", measured.playingSeconds)
+                    .put("ytBufferSec", measured.bufferingSeconds)
+                    .put("ytStalls", measured.stalls)
+                    .put("ytQuality", measured.reportedQuality)
+                    .put("status", "SELESAI")
+                val updated = org.json.JSONArray().put(entry)
+                for (i in 0 until minOf(old.length(), 19)) updated.put(old.getJSONObject(i))
+                context.getSharedPreferences("jr_network_analyzer", Context.MODE_PRIVATE)
+                    .edit().putString("history", updated.toString()).apply()
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webView?.apply {
+                stopLoading()
+                removeJavascriptInterface("JRBridge")
+                loadUrl("about:blank")
+                destroy()
+            }
+            webView = null
+        }
+    }
+
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(card)
+            .border(1.dp, Color(0xFFFF3333).copy(alpha = .35f), RoundedCornerShape(18.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.PlayCircle, null, tint = Color(0xFFFF5555), modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text("YOUTUBE LIVE PLAYBACK", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                Text("Pengukuran langsung dari pemutar YouTube", color = muted, fontSize = 9.sp)
+            }
+            Text("LIVE", color = Color(0xFFFF7777), fontSize = 10.sp, fontWeight = FontWeight.Black)
+        }
+        OutlinedTextField(
+            value = urlInput,
+            onValueChange = { urlInput = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Link video YouTube") },
+            placeholder = { Text("https://youtu.be/xxxxxxxxxxx") },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+                focusedBorderColor = cyan, unfocusedBorderColor = muted,
+                focusedLabelColor = cyan, unfocusedLabelColor = muted
+            )
+        )
+        Button(
+            onClick = {
+                val parsed = extractYoutubeVideoId(urlInput)
+                if (parsed == null) {
+                    loadError = "Link tidak dikenali. Tempel link YouTube biasa, Shorts, atau ID video 11 karakter."
+                } else {
+                    videoId = parsed
+                    loadedVideoId = ""
+                    loadError = null
+                    result = null
+                    playerState = -1
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = cyan, contentColor = Color(0xFF04101B))
+        ) {
+            Icon(Icons.Default.VideoLibrary, null)
+            Spacer(Modifier.width(7.dp))
+            Text(if (videoId.isBlank()) "MUAT VIDEO YOUTUBE" else "MUAT / GANTI VIDEO", fontWeight = FontWeight.Black)
+        }
+        if (videoId.isNotBlank()) {
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(12.dp)),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.mediaPlaybackRequiresUserGesture = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        webChromeClient = WebChromeClient()
+                        webViewClient = WebViewClient()
+                        addJavascriptInterface(bridge, "JRBridge")
+                        webView = this
+                    }
+                },
+                update = { view ->
+                    if (loadedVideoId != videoId) {
+                        loadedVideoId = videoId
+                        view.loadDataWithBaseURL(
+                            "https://www.youtube.com/",
+                            youtubePlayerHtml(videoId),
+                            "text/html", "UTF-8", null
+                        )
+                    }
+                }
+            )
+            Text(
+                when (playerState) {
+                    1 -> "STATUS: VIDEO SEDANG DIPUTAR • " + String.format(java.util.Locale.US, "%.1f", currentTime) + " detik"
+                    3 -> "STATUS: BUFFERING"
+                    2 -> "STATUS: DIJEDA"
+                    0 -> "STATUS: VIDEO SELESAI"
+                    -2 -> "STATUS: VIDEO TIDAK DAPAT DIPUTAR"
+                    else -> "STATUS: MUAT VIDEO, LALU TEKAN PLAY DI PEMUTAR"
+                },
+                color = if (playerState == 1) green else amber, fontSize = 9.sp, fontWeight = FontWeight.Bold
+            )
+            if (measuring) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                    color = cyan, trackColor = Color(0xFF1C3349)
+                )
+                Text("MENGUKUR PEMUTARAN LANGSUNG // " + (progress * 100).toInt() + "%", color = green, fontSize = 10.sp)
+            }
+            Button(
+                onClick = {
+                    loadError = null
+                    measuring = true
+                },
+                enabled = playerState == 1 && !measuring,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = green, contentColor = Color(0xFF04130B))
+            ) {
+                Icon(Icons.Default.Timeline, null)
+                Spacer(Modifier.width(7.dp))
+                Text(if (result == null) "UKUR KELANCARAN 30 DETIK" else "UKUR ULANG 30 DETIK", fontWeight = FontWeight.Black)
+            }
+        }
+        result?.let { measured ->
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Metric("KELANCARAN", measured.smoothness.toString(), "%", if (measured.smoothness >= 95) green else amber, Modifier.weight(1f))
+                Metric("BUFFERING", String.format(java.util.Locale.US, "%.1f", measured.bufferingSeconds), "detik", cyan, Modifier.weight(1f))
+                Metric("STUTTER", measured.stalls.toString(), "kali", amber, Modifier.weight(1f))
+            }
+            Text("Pemutaran aktif: " + measured.playingSeconds + " detik • Kualitas yang dilaporkan: " + measured.reportedQuality, color = Color.White, fontSize = 10.sp)
+            Text("Hasil disimpan di History. Persentase kelancaran dihitung dari waktu pemutaran dibanding waktu pemutaran + buffering yang terdeteksi.", color = muted, fontSize = 9.sp)
+        }
+        loadError?.let { Text(it, color = amber, fontSize = 10.sp) }
+        Text(
+            "Cara tes: tempel link video, muat, tekan Play pada video, lalu tekan UKUR 30 DETIK. Untuk membandingkan 360p/720p/1080p, pilih kualitas secara manual dari menu pemutar sebelum setiap pengukuran. YouTube tidak mengizinkan aplikasi mengunci kualitas secara andal.",
+            color = muted, fontSize = 9.sp
+        )
+    }
+}
+
 @Composable
 private fun YoutubeStreamingPanel(active: Boolean, progress: Float, stage: String, liveMbps: Double, result: YoutubeTestResult?, start: () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(card).border(1.dp, cyan.copy(alpha = .3f), RoundedCornerShape(18.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1392,7 +1720,16 @@ private fun HistoryPanel(records: List<org.json.JSONObject>) {
                     Icon(Icons.Default.Wifi, null, tint = cyan, modifier = Modifier.size(15.dp)); Spacer(Modifier.width(7.dp))
                     Column { Text("WI-FI", color = muted, fontSize = 8.sp, letterSpacing = 1.sp); Text(item.optString("ssid").takeIf { it.isNotBlank() } ?: "SSID tidak tersedia", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 }
-                if (item.optString("kind") == "YOUTUBE") {
+                if (item.optString("kind") == "YOUTUBE_LIVE") {
+                    Text("YOUTUBE LIVE PLAYBACK", color = cyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Metric("KELANCARAN", item.optString("ytLiveScore"), "%", green, Modifier.weight(1f))
+                        Metric("BUFFER", item.optString("ytBufferSec"), "detik", cyan, Modifier.weight(1f))
+                        Metric("STUTTER", item.optString("ytStalls"), "kali", amber, Modifier.weight(1f))
+                    }
+                    Text("Video ID: " + item.optString("videoId") + " • Kualitas dilaporkan: " + item.optString("ytQuality"), color = muted, fontSize = 9.sp)
+                    Text("Pemutaran aktif: " + item.optString("ytPlayedSec") + " detik", color = muted, fontSize = 9.sp)
+                } else if (item.optString("kind") == "YOUTUBE") {
                     Text("ESTIMASI KELANCARAN STREAMING", color = cyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("360p", item.optString("yt360"), "%", green, Modifier.weight(1f)); Metric("720p", item.optString("yt720"), "%", cyan, Modifier.weight(1f)); Metric("1080p", item.optString("yt1080"), "%", amber, Modifier.weight(1f)) }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
