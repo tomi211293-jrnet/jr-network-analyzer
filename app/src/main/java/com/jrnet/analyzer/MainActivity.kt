@@ -229,11 +229,18 @@ private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) 
             async {
                 semaphore.withPermit {
                     val ip = longToIpv4(value)
+                    // ICMP/Android reachability catches ordinary clients that expose no TCP service.
+                    // TCP probes remain as a fallback for devices that block ping but expose services.
+                    var pingResponded = false
+                    try {
+                        pingResponded = InetAddress.getByName(ip).isReachable(700)
+                    } catch (_: Exception) { }
+
                     val open = mutableListOf<Int>()
                     for (port in commonPorts) {
                         try {
                             scanNetwork.socketFactory.createSocket().use { socket ->
-                                socket.connect(InetSocketAddress(ip, port), 250)
+                                socket.connect(InetSocketAddress(ip, port), 350)
                                 open.add(port)
                             }
                         } catch (_: Exception) {
@@ -241,14 +248,24 @@ private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) 
                         }
                     }
 
-                    if (open.isNotEmpty()) {
+                    if (pingResponded || open.isNotEmpty()) {
                         val isGateway = ip == gateway
+                        val evidence = when {
+                            pingResponded && open.isNotEmpty() -> "Ping/reachability + TCP"
+                            pingResponded -> "Ping/reachability"
+                            else -> "Respons TCP"
+                        }
+                        val portText = if (open.isEmpty()) {
+                            "Tidak ada port uji umum yang terbuka"
+                        } else {
+                            "TCP terbuka: " + open.joinToString(", ")
+                        }
                         found.add(
                             LanHost(
                                 ip = ip,
-                                label = if (isGateway) "DEFAULT GATEWAY" else "TCP HOST",
-                                openPorts = "TCP terbuka: " + open.joinToString(", "),
-                                detection = "Koneksi TCP berhasil",
+                                label = if (isGateway) "DEFAULT GATEWAY" else "PERANGKAT MERESPONS",
+                                openPorts = portText,
+                                detection = evidence,
                                 responded = true,
                                 isGateway = isGateway
                             )
@@ -286,8 +303,8 @@ private suspend fun runLanScan(context: Context, onProgress: (Int, Int, String) 
         scanned = addresses.size,
         hosts = hosts,
         note = buildString {
-            append("Probe memakai koneksi TCP yang diikat ke jaringan lokal terpilih. Host hanya dihitung merespons jika salah satu port uji terbuka. ")
-            append("Perangkat yang aktif tetapi menutup atau memfilter semua port uji dapat tidak muncul. ")
+            append("Deteksi menggabungkan Android reachability (ping/ICMP bila diizinkan sistem/perangkat) dan koneksi TCP ke port umum. ")
+            append("Perangkat yang memblokir ping dan menutup atau memfilter semua port uji tetap dapat tidak terdeteksi. ")
             append("Gateway dari tabel route ditampilkan terpisah dan tidak dihitung sebagai host yang merespons. ")
             append("Android tidak selalu menyediakan hostname atau MAC address perangkat lain.")
             if (totalHosts > maxHosts) append(" Subnet lebih besar dari 512 host; pemindaian dibatasi ke 512 alamat di sekitar IP HP.")
