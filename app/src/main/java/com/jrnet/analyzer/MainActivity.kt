@@ -652,14 +652,19 @@ private fun AnalyzerScreen() {
 @Composable
 private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs: List<String>, error: String?, lastActivityAt: Long, start: () -> Unit) {
     val transition = rememberInfiniteTransition(label = "cyber-pulse")
-    val radarSweep = remember { Animatable(0f) }
+    var radarAngle by remember { mutableFloatStateOf(0f) }
     val latestActivityAt by rememberUpdatedState(lastActivityAt)
     LaunchedEffect(active) {
+        var previousFrame = 0L
         while (true) {
-            val idleFor = if (latestActivityAt > 0L) (SystemClock.elapsedRealtime() - latestActivityAt).coerceAtLeast(0L) else 2500L
-            val duration = if (active) (850L + idleFor * 2L).coerceIn(850L, 6500L).toInt() else 6500
-            radarSweep.animateTo(radarSweep.value + 360f, animationSpec = tween(duration, easing = LinearEasing))
-            if (radarSweep.value >= 3600f) radarSweep.snapTo(radarSweep.value % 360f)
+            val frameTime = withFrameNanos { it }
+            if (previousFrame != 0L) {
+                val idleFor = if (latestActivityAt > 0L) (SystemClock.elapsedRealtime() - latestActivityAt).coerceAtLeast(0L) else 2500L
+                val periodMs = if (active) (850f + idleFor * 2f).coerceIn(850f, 6500f) else 6500f
+                val deltaMs = (frameTime - previousFrame).coerceAtLeast(0L) / 1_000_000f
+                radarAngle = (radarAngle + deltaMs * 360f / periodMs) % 360f
+            }
+            previousFrame = frameTime
         }
     }
     val pulse by transition.animateFloat(initialValue = 0.35f, targetValue = 1f, animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Reverse), label = "pulse")
@@ -684,7 +689,7 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
                     }
                     drawLine(green.copy(alpha = .24f), androidx.compose.ui.geometry.Offset(c.x-r,c.y), androidx.compose.ui.geometry.Offset(c.x+r,c.y), 1.dp.toPx())
                     drawLine(green.copy(alpha = .24f), androidx.compose.ui.geometry.Offset(c.x,c.y-r), androidx.compose.ui.geometry.Offset(c.x,c.y+r), 1.dp.toPx())
-                    rotate(radarSweep.value % 360f, c) {
+                    rotate(radarAngle, c) {
                         drawArc(
                             brush = Brush.sweepGradient(listOf(Color.Transparent, green.copy(alpha = .04f), green.copy(alpha = .42f), Color.Transparent)),
                             startAngle = 0f, sweepAngle = 72f, useCenter = true,
@@ -706,7 +711,13 @@ private fun CyberScanPanel(active: Boolean, progress: Float, stage: String, logs
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Text("JR", color = Color(0xFFB8FFE0), fontSize = 42.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
                     Text("NETWORK", color = green, fontSize = 9.sp, fontWeight = FontWeight.Black, letterSpacing = 2.5.sp)
-                    Text(if (active) "RADAR ACTIVE" else "RADAR STANDBY", color = Color(0xFF79BCA0), fontSize = 7.sp, letterSpacing = 1.sp)
+                    if (active) {
+                        Text("\${(progress.coerceIn(0f, 1f) * 100f).toInt()}%", color = cyan, fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                        Text("SCAN PROGRESS", color = Color(0xFF9BDCC3), fontSize = 7.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                        Text("RADAR ACTIVE", color = Color(0xFF79BCA0), fontSize = 7.sp, letterSpacing = 1.sp)
+                    } else {
+                        Text("RADAR STANDBY", color = Color(0xFF79BCA0), fontSize = 8.sp, letterSpacing = 1.2.sp)
+                    }
                 }
             }
         }
