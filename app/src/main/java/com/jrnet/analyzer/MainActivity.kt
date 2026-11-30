@@ -1,6 +1,15 @@
 package com.jrnet.analyzer
 
 import android.os.Bundle
+import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.widget.Toast
+import androidx.core.graphics.drawable.toBitmap
 import android.os.SystemClock
 import android.content.Context
 import android.os.Handler
@@ -67,6 +76,51 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+
+
+private fun pinAppIconShortcut(context: Context, label: String, bitmap: Bitmap) {
+    if (android.os.Build.VERSION.SDK_INT < 26) {
+        Toast.makeText(context, "Fitur shortcut memerlukan Android 8 atau lebih baru", Toast.LENGTH_LONG).show()
+        return
+    }
+    val manager = context.getSystemService(ShortcutManager::class.java)
+    if (manager == null || !manager.isRequestPinShortcutSupported) {
+        Toast.makeText(context, "Launcher HP tidak mendukung shortcut ikon", Toast.LENGTH_LONG).show()
+        return
+    }
+    val launch = Intent(context, MainActivity::class.java).apply {
+        action = Intent.ACTION_MAIN
+        addCategory(Intent.CATEGORY_LAUNCHER)
+    }
+    val shortcut = ShortcutInfo.Builder(context, "jr_icon_" + System.currentTimeMillis())
+        .setShortLabel(label.take(20))
+        .setIntent(launch)
+        .setIcon(Icon.createWithBitmap(bitmap))
+        .build()
+    try {
+        manager.requestPinShortcut(shortcut, null)
+        Toast.makeText(context, "Ikuti konfirmasi launcher untuk menambahkan ikon shortcut", Toast.LENGTH_LONG).show()
+    } catch (e: Exception) {
+        Toast.makeText(context, "Tidak dapat membuat shortcut: " + (e.message ?: "error"), Toast.LENGTH_LONG).show()
+    }
+}
+
+private fun bitmapFromDrawable(context: Context, resource: Int): Bitmap =
+    context.getDrawable(resource)!!.toBitmap(256, 256, Bitmap.Config.ARGB_8888)
+
+private fun bitmapFromImageUri(context: Context, uri: Uri): Bitmap? {
+    return try {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val original = BitmapFactory.decodeStream(input) ?: return null
+            val size = minOf(original.width, original.height)
+            val x = (original.width - size) / 2
+            val y = (original.height - size) / 2
+            Bitmap.createBitmap(original, x, y, size, size).let {
+                Bitmap.createScaledBitmap(it, 256, 256, true)
+            }
+        }
+    } catch (_: Exception) { null }
+}
 
 private fun readWifiSsid(context: Context): String {
     if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return "SSID tidak tersedia"
@@ -612,6 +666,14 @@ private suspend fun monitorQuality(duration: Int, tick: (Int,QSample)->Unit): QR
 private fun AnalyzerScreen() {
     val context = androidx.compose.ui.platform.LocalContext.current
     var wifiSsid by remember { mutableStateOf(readWifiSsid(context)) }
+    val iconPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            bitmapFromImageUri(context, uri)?.let { bitmap ->
+                pinAppIconShortcut(context, "JR Network (Foto)", bitmap)
+            } ?: Toast.makeText(context, "Gambar tidak bisa dibaca", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     var testSsid by remember { mutableStateOf("SSID tidak tersedia") }
     val ssidPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         wifiSsid = if (granted) readWifiSsid(context) else "SSID tidak tersedia"
@@ -923,6 +985,7 @@ private fun AnalyzerScreen() {
                             }
                             3 -> {
                                 item { Section("NETWORK TOOLS", "Diagnostik lokal, DNS, LAN, dan kualitas") }
+                                item { AppIconCustomizer(context) { iconPicker.launch("image/*") } }
                                 item { ScanPanel(scanning, progress, stage) { if (!scanning) scanning = true } }
                                 report?.let { live -> item { ResultsPreview(live) } }
                                 item { LanScannerPanel(lanScanning, lanProgress, lanStage, lanResult) { if (!lanScanning) lanScanning = true } }
@@ -1459,6 +1522,31 @@ private fun HistoryPanel(records: List<org.json.JSONObject>) {
         }
     }
 }
+@Composable
+private fun AppIconCustomizer(context: Context, onChooseImage: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(card).border(1.dp, Color(0xFF20364D), RoundedCornerShape(16.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Section("PERSONALISASI IKON", "Buat ikon shortcut di layar utama HP")
+        Text("Pilih ikon siap pakai, atau gunakan gambar dari galeri. Android tidak mengizinkan aplikasi mengganti ikon launcher utamanya langsung; opsi ini membuat shortcut baru yang bisa kamu gunakan sebagai ikon pilihan.", color = muted, fontSize = 10.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.Wifi, null, tint = cyan, modifier = Modifier.size(32.dp))
+                Button(onClick = { pinAppIconShortcut(context, "JR Network WiFi", bitmapFromDrawable(context, R.drawable.jr_shortcut_wifi)) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF142B40))) { Text("Wi-Fi", fontSize = 11.sp) }
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.Speed, null, tint = green, modifier = Modifier.size(32.dp))
+                Button(onClick = { pinAppIconShortcut(context, "JR Network Speed", bitmapFromDrawable(context, R.drawable.jr_shortcut_speed)) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF142B40))) { Text("Speed", fontSize = 11.sp) }
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.Terminal, null, tint = cyan, modifier = Modifier.size(32.dp))
+                Button(onClick = { pinAppIconShortcut(context, "JR Network Analyzer", bitmapFromDrawable(context, R.drawable.jr_icon_foreground)) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF142B40))) { Text("JR Original", fontSize = 11.sp) }
+            }
+        }
+        OutlinedButton(onClick = onChooseImage, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Image, null); Spacer(Modifier.width(8.dp)); Text("PILIH GAMBAR DARI GALERI")
+        }
+    }
+}
+
 @Composable
 private fun Header() {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
