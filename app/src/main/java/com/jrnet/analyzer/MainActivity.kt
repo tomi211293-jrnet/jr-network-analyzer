@@ -1175,7 +1175,7 @@ private fun saveTestHistory(context: Context, report: NetworkSnapshot?, ping: Pi
         .put("down", speed?.let { String.format(java.util.Locale.US, "%.2f", it.downloadMbps) } ?: "--")
         .put("up", speed?.let { String.format(java.util.Locale.US, "%.2f", it.uploadMbps) } ?: "--")
         .put("hosts", lan?.respondingCount?.toString() ?: "--")
-        .put("quality", quality?.avgMs?.toString() ?: "--")
+        .put("quality", quality?.avg?.toString() ?: "--")
         .put("status", if (errors.isNullOrBlank()) "SELESAI" else "SEBAGIAN TES GAGAL")
     val updated = org.json.JSONArray().put(entry)
     for (i in 0 until minOf(old.length(), 19)) updated.put(old.getJSONObject(i))
