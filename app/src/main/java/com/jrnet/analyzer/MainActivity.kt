@@ -759,7 +759,7 @@ private fun AnalyzerScreen() {
             }
             runStep("01/08 // NETWORK & DNS", 1f/8f) {
                 report = runNetworkDiagnostics(context) {
-                    fullTestStage = "01/06 // " + it
+                    fullTestStage = "01/08 // " + it
                     fullTestLastActivity = SystemClock.elapsedRealtime()
                     val stageProgress = when {
                         it.contains("GATEWAY") -> 0.04f
@@ -772,21 +772,21 @@ private fun AnalyzerScreen() {
             }
             runStep("02/08 // PING & LATENCY", 2f/8f) {
                 pingSummary = runAdvancedPing(pingTarget) { n, current ->
-                    fullTestStage = "02/06 // " + current
+                    fullTestStage = "02/08 // " + current
                     fullTestLastActivity = SystemClock.elapsedRealtime()
                     fullTestProgress = (1f + n.coerceIn(0, 5) / 5f) / 8f
                 }
             }
             runStep("03/08 // TRACEROUTE", 3f/8f) {
                 traceHops = runTraceRoute(pingTarget) { n, current ->
-                    fullTestStage = "03/06 // " + current
+                    fullTestStage = "03/08 // " + current
                     fullTestLastActivity = SystemClock.elapsedRealtime()
                     fullTestProgress = (2f + n.coerceIn(0, 10) / 10f) / 8f
                 }
             }
             runStep("04/08 // DOWNLOAD & UPLOAD", 4f/8f) {
                 speedResult = runSpeedTest { current, p, mbps ->
-                    fullTestStage = "04/06 // " + current
+                    fullTestStage = "04/08 // " + current
                     fullTestLastActivity = SystemClock.elapsedRealtime()
                     fullTestProgress = (3f + p.coerceIn(0f, 1f)) / 8f
                     speedProgress = 0.5f + p * 0.5f
@@ -796,7 +796,7 @@ private fun AnalyzerScreen() {
             }
             runStep("05/08 // LAN DEVICE SCAN", 5f/8f) {
                 lanResult = runLanScan(context, { done, total, current ->
-                    fullTestStage = "05/06 // " + current
+                    fullTestStage = "05/08 // " + current
                     fullTestLastActivity = SystemClock.elapsedRealtime()
                     val scanProgress = if (total > 0) done.toFloat() / total else 0f
                     fullTestProgress = (4f + scanProgress.coerceIn(0f, 1f)) / 8f
