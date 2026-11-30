@@ -1275,24 +1275,20 @@ private fun saveTestHistory(context: Context, report: NetworkSnapshot?, ping: Pi
     prefs.edit().putString("history", updated.toString()).apply()
 }
 
-private fun loadTestHistory(context: Context): List<org.json.JSONObject> {
 private fun saveYoutubeHistory(context: Context, result: YoutubeTestResult, ssid: String) {
     val prefs = context.getSharedPreferences("jr_network_analyzer", Context.MODE_PRIVATE)
     val old = try { org.json.JSONArray(prefs.getString("history", "[]") ?: "[]") } catch (_: Exception) { org.json.JSONArray() }
-    val entry = org.json.JSONObject()
-        .put("kind", "YOUTUBE")
+    val entry = org.json.JSONObject().put("kind", "YOUTUBE")
         .put("time", java.text.SimpleDateFormat("dd MMM yyyy • HH:mm", java.util.Locale("id", "ID")).format(java.util.Date()))
-        .put("ssid", ssid)
-        .put("yt360", result.levels.getOrNull(0)?.score ?: 0)
-        .put("yt720", result.levels.getOrNull(1)?.score ?: 0)
-        .put("yt1080", result.levels.getOrNull(2)?.score ?: 0)
-        .put("ytOverall", result.overallScore)
-        .put("ytStability", result.stability)
-        .put("status", "SELESAI")
+        .put("ssid", ssid).put("yt360", result.levels.getOrNull(0)?.score ?: 0)
+        .put("yt720", result.levels.getOrNull(1)?.score ?: 0).put("yt1080", result.levels.getOrNull(2)?.score ?: 0)
+        .put("ytOverall", result.overallScore).put("ytStability", result.stability).put("status", "SELESAI")
     val updated = org.json.JSONArray().put(entry)
     for (i in 0 until minOf(old.length(), 19)) updated.put(old.getJSONObject(i))
     prefs.edit().putString("history", updated.toString()).apply()
 }
+
+private fun loadTestHistory(context: Context): List<org.json.JSONObject> {
     return try {
         val json = org.json.JSONArray(context.getSharedPreferences("jr_network_analyzer", Context.MODE_PRIVATE).getString("history", "[]") ?: "[]")
         (0 until json.length()).map { json.getJSONObject(it) }
@@ -1300,16 +1296,12 @@ private fun saveYoutubeHistory(context: Context, result: YoutubeTestResult, ssid
 }
 
 @Composable
-private fun HistoryPanel(records: List<org.json.JSONObject>) {@Composable
 private fun YoutubeStreamingPanel(active: Boolean, progress: Float, stage: String, liveMbps: Double, result: YoutubeTestResult?, start: () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(card).border(1.dp, cyan.copy(alpha = .3f), RoundedCornerShape(18.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.PlayCircle, null, tint = cyan, modifier = Modifier.size(25.dp))
+            Icon(Icons.Default.PlayArrow, null, tint = cyan, modifier = Modifier.size(25.dp))
             Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text("STREAMING READINESS", color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp)
-                Text("Uji throughput berkelanjutan • 3 level kualitas", color = muted, fontSize = 9.sp)
-            }
+            Column(Modifier.weight(1f)) { Text("STREAMING READINESS", color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp); Text("Uji throughput berkelanjutan • 3 level kualitas", color = muted, fontSize = 9.sp) }
             Text(if (active) "${(progress * 100).toInt()}%" else "JR", color = green, fontWeight = FontWeight.Black, fontSize = 18.sp)
         }
         if (active) {
@@ -1319,14 +1311,12 @@ private fun YoutubeStreamingPanel(active: Boolean, progress: Float, stage: Strin
         }
         if (result != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                result.levels.forEach { level ->
-                    Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF101D2B)).padding(10.dp)) {
-                        Text(level.label, color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Text("${level.score}%", color = if (level.score >= 80) green else amber, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                        Text(String.format(java.util.Locale.US, "%.1f Mbps", level.measuredMbps), color = Color.White, fontSize = 9.sp)
-                        Text(if (level.score >= 100) "LANCAR" else if (level.score >= 80) "CUKUP" else if (level.score >= 50) "BERPOTENSI BUFFER" else "BELUM SIAP", color = muted, fontSize = 8.sp)
-                    }
-                }
+                result.levels.forEach { level -> Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF101D2B)).padding(10.dp)) {
+                    Text(level.label, color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("${level.score}%", color = if (level.score >= 80) green else amber, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                    Text(String.format(java.util.Locale.US, "%.1f Mbps", level.measuredMbps), color = Color.White, fontSize = 9.sp)
+                    Text(if (level.score >= 100) "LANCAR" else if (level.score >= 80) "CUKUP" else if (level.score >= 50) "BERPOTENSI BUFFER" else "BELUM SIAP", color = muted, fontSize = 8.sp)
+                } }
             }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF10283A)).padding(12.dp)) {
                 Text("SKOR KESELURUHAN", color = muted, fontSize = 9.sp, letterSpacing = 1.sp)
@@ -1334,17 +1324,11 @@ private fun YoutubeStreamingPanel(active: Boolean, progress: Float, stage: Strin
                 Text("Variasi hasil antar level: ${result.stability}", color = Color.White, fontSize = 10.sp)
             }
             Text("Skor dibanding kebutuhan perkiraan: 360p 1,5 Mbps, 720p 5 Mbps, 1080p 8 Mbps. Ini bukan tes pemutaran langsung dari server YouTube.", color = muted, fontSize = 9.sp)
-        } else if (!active) {
-            Text("Uji tiga level kualitas secara berurutan. Setiap level mengukur transfer data selama beberapa detik, bukan hanya mengambil angka puncak Speed Test.", color = muted, fontSize = 10.sp)
-            Text(stage, color = muted, fontSize = 9.sp)
-        }
-        Button(onClick = start, enabled = !active, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(11.dp), colors = ButtonDefaults.buttonColors(containerColor = cyan, contentColor = Color(0xFF04101B))) {
-            Icon(Icons.Default.PlayArrow, null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (result == null) "MULAI YOUTUBE STREAMING TEST" else "UJI ULANG", fontWeight = FontWeight.Black)
-        }
+        } else if (!active) { Text("Uji tiga level kualitas secara berurutan. Setiap level mengukur transfer data selama beberapa detik, bukan hanya mengambil angka puncak Speed Test.", color = muted, fontSize = 10.sp); Text(stage, color = muted, fontSize = 9.sp) }
+        Button(onClick = start, enabled = !active, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(11.dp), colors = ButtonDefaults.buttonColors(containerColor = cyan, contentColor = Color(0xFF04101B))) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text(if (result == null) "MULAI YOUTUBE STREAMING TEST" else "UJI ULANG", fontWeight = FontWeight.Black) }
     }
 }
+
 @Composable
 private fun HistoryPanel(records: List<org.json.JSONObject>) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1353,56 +1337,30 @@ private fun HistoryPanel(records: List<org.json.JSONObject>) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(card).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Default.History, null, tint = cyan, modifier = Modifier.size(36.dp))
                 Text("BELUM ADA RIWAYAT", color = Color.White, fontWeight = FontWeight.Bold)
-                Text("Jalankan One-Tap Full Test dari Home. Ringkasan hasil akan tersimpan otomatis di perangkat ini.", color = muted, fontSize = 11.sp, textAlign = TextAlign.Center)
+                Text("Jalankan pengujian dari Home atau YouTube. Ringkasan hasil akan tersimpan otomatis di perangkat ini.", color = muted, fontSize = 11.sp, textAlign = TextAlign.Center)
             }
         } else records.forEach { item ->
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(card).border(1.dp, Color(0xFF20364D), RoundedCornerShape(14.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(item.optString("time"), color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text(item.optString("status"), color = if (item.optString("status") == "SELESAI") green else amber, fontSize = 9.sp)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF101D2B)).padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.Wifi, null, tint = cyan, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(7.dp))
-                    Column {
-                        Text("WI-FI", color = muted, fontSize = 8.sp, letterSpacing = 1.sp)
-                        Text(item.optString("ssid").takeIf { it.isNotBlank() } ?: "SSID tidak tersedia", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) { Text(item.optString("time"), color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); Text(item.optString("status"), color = if (item.optString("status") == "SELESAI") green else amber, fontSize = 9.sp) }
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF101D2B)).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Wifi, null, tint = cyan, modifier = Modifier.size(15.dp)); Spacer(Modifier.width(7.dp))
+                    Column { Text("WI-FI", color = muted, fontSize = 8.sp, letterSpacing = 1.sp); Text(item.optString("ssid").takeIf { it.isNotBlank() } ?: "SSID tidak tersedia", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                 }
                 if (item.optString("kind") == "YOUTUBE") {
                     Text("ESTIMASI KELANCARAN STREAMING", color = cyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Metric("360p", item.optString("yt360"), "%", green, Modifier.weight(1f))
-                        Metric("720p", item.optString("yt720"), "%", cyan, Modifier.weight(1f))
-                        Metric("1080p", item.optString("yt1080"), "%", amber, Modifier.weight(1f))
-                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("360p", item.optString("yt360"), "%", green, Modifier.weight(1f)); Metric("720p", item.optString("yt720"), "%", cyan, Modifier.weight(1f)); Metric("1080p", item.optString("yt1080"), "%", amber, Modifier.weight(1f)) }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Metric("TOTAL", item.optString("ytOverall"), "%", green, Modifier.weight(1f))
-                        Column(Modifier.weight(2f).clip(RoundedCornerShape(12.dp)).background(card).padding(11.dp)) {
-                            Text("KESTABILAN", color = muted, fontSize = 9.sp)
-                            Text(item.optString("ytStability"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
+                        Column(Modifier.weight(2f).clip(RoundedCornerShape(12.dp)).background(card).padding(11.dp)) { Text("KESTABILAN", color = muted, fontSize = 9.sp); Text(item.optString("ytStability"), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
                 } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Metric("PING AVG", item.optString("ping"), "ms", cyan, Modifier.weight(1f))
-                    Metric("LOSS", item.optString("loss"), "%", amber, Modifier.weight(1f))
-                    Metric("DOWN", item.optString("down"), "Mbps", green, Modifier.weight(1f))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Metric("UPLOAD", item.optString("up"), "Mbps", cyan, Modifier.weight(1f))
-                    Metric("LAN HOST", item.optString("hosts"), "", green, Modifier.weight(1f))
-                    Metric("QUALITY AVG", item.optString("quality"), "ms", amber, Modifier.weight(1f))
-                }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("PING AVG", item.optString("ping"), "ms", cyan, Modifier.weight(1f)); Metric("LOSS", item.optString("loss"), "%", amber, Modifier.weight(1f)); Metric("DOWN", item.optString("down"), "Mbps", green, Modifier.weight(1f)) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Metric("UPLOAD", item.optString("up"), "Mbps", cyan, Modifier.weight(1f)); Metric("LAN HOST", item.optString("hosts"), "", green, Modifier.weight(1f)); Metric("QUALITY AVG", item.optString("quality"), "ms", amber, Modifier.weight(1f)) }
                 }
             }
         }
     }
 }
-
 @Composable
 private fun Header() {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
