@@ -23,6 +23,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
@@ -1302,7 +1303,7 @@ private fun Section(title: String, subtitle: String) {
 
 @Composable
 private fun ToolTile(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).background(card).border(1.dp, Color(0xFF1D344A), RoundedCornerShape(14.dp)).androidx.compose.foundation.clickable(onClick = onClick).padding(13.dp)) {
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(card).border(1.dp, Color(0xFF1D344A), RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(13.dp)) {
         Icon(icon, null, tint = cyan, modifier = Modifier.size(22.dp))
         Spacer(Modifier.height(9.dp))
         Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
