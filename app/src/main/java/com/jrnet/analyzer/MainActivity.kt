@@ -454,7 +454,7 @@ private suspend fun runYoutubeStreamingTest(onUpdate: (String, Float, Double) ->
                     if (count < 0) break
                     received += count
                     val elapsed = (System.nanoTime() - started).coerceAtLeast(1L) / 1_000_000_000.0
-                    onUpdate("UJI STREAMING // ${level.first}", (index + (elapsed / 5.0).coerceIn(0.0, 1.0)) / 3f, received * 8.0 / elapsed / 1_000_000.0)
+                    onUpdate("UJI STREAMING // ${level.first}", ((index + (elapsed / 5.0).coerceIn(0.0, 1.0)) / 3.0).toFloat(), received * 8.0 / elapsed / 1_000_000.0)
                 }
             }
         } finally { connection.disconnect() }
