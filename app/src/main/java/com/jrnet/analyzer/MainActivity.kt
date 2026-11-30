@@ -707,6 +707,8 @@ private fun AnalyzerScreen() {
             fullTestStage = if (failures.isEmpty()) "SCAN COMPLETE // REPORT GENERATED" else "SCAN COMPLETE // SOME TESTS NEED ATTENTION"
             fullTestLog = (fullTestLog + if (failures.isEmpty()) "[SYSTEM] ALL MODULES COMPLETE" else "[SYSTEM] " + failures.size + " MODULE(S) NEED REVIEW").takeLast(8)
             fullTestProgress = 1f
+            // Save a compact, timestamped summary locally for the History tab.
+            saveTestHistory(context, report, pingSummary, speedResult, lanResult, qReport, fullTestError)
             fullTestRunning = false
         }
     }
@@ -734,20 +736,38 @@ private fun AnalyzerScreen() {
                 Column(Modifier.weight(1f).fillMaxWidth()) {
                     androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item { Header() }
-                        item { CyberScanPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestLog, fullTestError, fullTestLastActivity, radarLanHosts) { if (!fullTestRunning) fullTestRunning = true } }
-                        if (fullTestDone) item { FullTestReportPanel(report, pingSummary, speedResult, lanResult, qReport, traceHops, fullTestError) }
-                        item { NetworkCard(report) }
-                        item { ScanPanel(scanning, progress, stage) { if (!scanning) scanning = true } }
-                        report?.let { live -> item { ResultsPreview(live) } }
-                        item { SpeedTestPanel(speedTesting, speedProgress, speedStage, liveSpeed, speedResult) { if (!speedTesting) speedTesting = true } }
-                        item { DiagnosisPanel(report, speedResult) }
-                        item { LanScannerPanel(lanScanning, lanProgress, lanStage, lanResult) { if (!lanScanning) lanScanning = true } }
-                        item { AdvancedPingPanel(pingTarget, { pingTarget = it }, pingRunning, pingStage, pingSummary, { if (!pingRunning) pingRunning = true }, traceRunning, traceStage, traceHops, { if (!traceRunning) traceRunning = true }) }
-                        item { QualityMonitorPanel(qDuration,{qDuration=it},qActive,qProgress,qStatus,qSamples,qReport){if(!qActive)qActive=true} }
-                        item { Section("QUICK TOOLS", "Diagnostic shortcuts") }
-                        item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("PING", "Latency & loss", Icons.Default.NetworkPing, Modifier.weight(1f)); ToolTile("SPEED", "Download / upload", Icons.Default.Speed, Modifier.weight(1f)) } }
-                        item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("DNS", "Resolver test", Icons.Default.Dns, Modifier.weight(1f)); ToolTile("LAN", "Device scan", Icons.Default.Devices, Modifier.weight(1f)) } }
-                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.7.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
+                        when (tab) {
+                            0 -> {
+                                item { CyberScanPanel(fullTestRunning, fullTestProgress, fullTestStage, fullTestLog, fullTestError, fullTestLastActivity, radarLanHosts) { if (!fullTestRunning) fullTestRunning = true } }
+                                if (fullTestDone) item { FullTestReportPanel(report, pingSummary, speedResult, lanResult, qReport, traceHops, fullTestError) }
+                                item { NetworkCard(report) }
+                                item { DiagnosisPanel(report, speedResult) }
+                                item { Section("QUICK TOOLS", "Pilih modul untuk membuka pengujian") }
+                                item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("PING", "Latency & loss", Icons.Default.NetworkPing, Modifier.weight(1f)) { tab = 1 }; ToolTile("SPEED", "Download / upload", Icons.Default.Speed, Modifier.weight(1f)) { tab = 2 } }
+                                }
+                                item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { ToolTile("DNS", "DNS & koneksi", Icons.Default.Dns, Modifier.weight(1f)) { tab = 3 }; ToolTile("LAN", "Device scan", Icons.Default.Devices, Modifier.weight(1f)) { tab = 3 } } }
+                            }
+                            1 -> {
+                                item { Section("PING & ROUTE", "Latency, packet loss dan jalur koneksi") }
+                                item { AdvancedPingPanel(pingTarget, { pingTarget = it }, pingRunning, pingStage, pingSummary, { if (!pingRunning) pingRunning = true }, traceRunning, traceStage, traceHops, { if (!traceRunning) traceRunning = true }) }
+                            }
+                            2 -> {
+                                item { Section("SPEED TEST", "Throughput download dan upload") }
+                                item { SpeedTestPanel(speedTesting, speedProgress, speedStage, liveSpeed, speedResult) { if (!speedTesting) speedTesting = true } }
+                            }
+                            3 -> {
+                                item { Section("NETWORK TOOLS", "Diagnostik lokal, DNS, LAN, dan kualitas") }
+                                item { ScanPanel(scanning, progress, stage) { if (!scanning) scanning = true } }
+                                report?.let { live -> item { ResultsPreview(live) } }
+                                item { LanScannerPanel(lanScanning, lanProgress, lanStage, lanResult) { if (!lanScanning) lanScanning = true } }
+                                item { QualityMonitorPanel(qDuration,{qDuration=it},qActive,qProgress,qStatus,qSamples,qReport){if(!qActive)qActive=true} }
+                                item { Text("DNS saat ini diperiksa otomatis dalam Network Diagnostics (resolver sistem). Tes DNS khusus dengan pemilihan server akan menjadi modul lanjutan.", color = muted, fontSize = 10.sp) }
+                            }
+                            4 -> {
+                                item { HistoryPanel(loadTestHistory(context)) }
+                            }
+                        }
+                        item { Text("JR NETWORK ANALYZER  •  VERSION 0.9.0", color = muted, fontSize = 9.sp, letterSpacing = 1.3.sp, modifier = Modifier.fillMaxWidth().padding(8.dp), textAlign = TextAlign.Center) }
                     }
                 }
             }
@@ -1143,6 +1163,62 @@ private fun DiagnosisPanel(report: NetworkSnapshot?, speed: SpeedTestResult?) {
     }
 }
 
+private fun saveTestHistory(context: Context, report: NetworkSnapshot?, ping: PingSummary?, speed: SpeedTestResult?, lan: LanScanResult?, quality: QReport?, errors: String?) {
+    val prefs = context.getSharedPreferences("jr_network_analyzer", Context.MODE_PRIVATE)
+    val old = try { org.json.JSONArray(prefs.getString("history", "[]") ?: "[]") } catch (_: Exception) { org.json.JSONArray() }
+    val entry = org.json.JSONObject()
+        .put("time", java.text.SimpleDateFormat("dd MMM yyyy • HH:mm", java.util.Locale("id", "ID")).format(java.util.Date()))
+        .put("online", report?.internetAvailable == true)
+        .put("ping", ping?.avgMs?.toString() ?: "--")
+        .put("loss", ping?.let { ((it.sent - it.received) * 100 / it.sent).toString() } ?: "--")
+        .put("down", speed?.let { String.format(java.util.Locale.US, "%.2f", it.downloadMbps) } ?: "--")
+        .put("up", speed?.let { String.format(java.util.Locale.US, "%.2f", it.uploadMbps) } ?: "--")
+        .put("hosts", lan?.respondingCount?.toString() ?: "--")
+        .put("quality", quality?.avgMs?.toString() ?: "--")
+        .put("status", if (errors.isNullOrBlank()) "SELESAI" else "SEBAGIAN TES GAGAL")
+    val updated = org.json.JSONArray().put(entry)
+    for (i in 0 until minOf(old.length(), 19)) updated.put(old.getJSONObject(i))
+    prefs.edit().putString("history", updated.toString()).apply()
+}
+
+private fun loadTestHistory(context: Context): List<org.json.JSONObject> {
+    return try {
+        val json = org.json.JSONArray(context.getSharedPreferences("jr_network_analyzer", Context.MODE_PRIVATE).getString("history", "[]") ?: "[]")
+        (0 until json.length()).map { json.getJSONObject(it) }
+    } catch (_: Exception) { emptyList() }
+}
+
+@Composable
+private fun HistoryPanel(records: List<org.json.JSONObject>) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Section("TEST HISTORY", "Maksimal 20 hasil • tersimpan lokal di HP")
+        if (records.isEmpty()) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(card).padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.History, null, tint = cyan, modifier = Modifier.size(36.dp))
+                Text("BELUM ADA RIWAYAT", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Jalankan One-Tap Full Test dari Home. Ringkasan hasil akan tersimpan otomatis di perangkat ini.", color = muted, fontSize = 11.sp, textAlign = TextAlign.Center)
+            }
+        } else records.forEach { item ->
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(card).border(1.dp, Color(0xFF20364D), RoundedCornerShape(14.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(item.optString("time"), color = cyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(item.optString("status"), color = if (item.optString("status") == "SELESAI") green else amber, fontSize = 9.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Metric("PING AVG", item.optString("ping"), "ms", cyan, Modifier.weight(1f))
+                    Metric("LOSS", item.optString("loss"), "%", amber, Modifier.weight(1f))
+                    Metric("DOWN", item.optString("down"), "Mbps", green, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Metric("UPLOAD", item.optString("up"), "Mbps", cyan, Modifier.weight(1f))
+                    Metric("LAN HOST", item.optString("hosts"), "", green, Modifier.weight(1f))
+                    Metric("QUALITY AVG", item.optString("quality"), "ms", amber, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun Header() {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -1225,8 +1301,8 @@ private fun Section(title: String, subtitle: String) {
 }
 
 @Composable
-private fun ToolTile(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(14.dp)).background(card).border(1.dp, Color(0xFF1D344A), RoundedCornerShape(14.dp)).padding(13.dp)) {
+private fun ToolTile(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(card).border(1.dp, Color(0xFF1D344A), RoundedCornerShape(14.dp)).androidx.compose.foundation.clickable(onClick = onClick).padding(13.dp)) {
         Icon(icon, null, tint = cyan, modifier = Modifier.size(22.dp))
         Spacer(Modifier.height(9.dp))
         Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
